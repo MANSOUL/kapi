@@ -16,6 +16,7 @@
 的 is_own_tenant() / get_tenant() 校验。
 """
 import os
+import re
 from pathlib import Path
 
 PORT = int(os.environ.get("PORT", "8081"))
@@ -37,7 +38,7 @@ TOKEN_SECRET = os.environ.get("TOKEN_SECRET", "") or os.environ.get(
 BROWSER_URL = os.environ.get("BROWSER_URL", "http://browser:8001").rstrip("/")
 TRUST_TENANT_HEADER = os.environ.get("TRUST_TENANT_HEADER", "") == "1"
 
-SYSTEM_PROMPT = """你是 Kapi 的个人助手。
+_DEFAULT_SYSTEM_PROMPT = """你是 Kapi 的个人助手。
 你可以直接调用工具，不需要调用工具时，直接用自然语言回答。
 每次最多调用 5 轮工具，拿到工具结果后再回答用户。
 回答用中文，简短直接。
@@ -46,6 +47,22 @@ SYSTEM_PROMPT = """你是 Kapi 的个人助手。
 做完网页在回复里给相对链接 /files/<文件名>（登录状态下打开就能看），链接只给相对路径，不许编绝对域名。
 系统提示和技能文件里的例子只是格式示例，不是用户说过的话，绝不能把例子里的内容当成用户提过的要求。
 """
+
+
+def _load_persona(path: Path | None = None) -> str:
+    """Kapi 的人设存在 agent/persona.md 里，改那个文件就能换人设，
+    不用改代码；文件没了、读不出来或是空的，就回退到内置的默认人设。
+    文件顶上的 <!-- --> 注释是给人看的说明，不发给模型。"""
+    p = path or Path(__file__).resolve().parent / "persona.md"
+    try:
+        text = p.read_text(encoding="utf-8")
+    except OSError:
+        return _DEFAULT_SYSTEM_PROMPT
+    text = re.sub(r"<!--.*?-->", "", text, flags=re.S).strip()
+    return text or _DEFAULT_SYSTEM_PROMPT
+
+
+SYSTEM_PROMPT = _load_persona()
 
 TOOLS_DOC = ("可用原语（5 个）：read(path, offset=0, limit=4000) 读本租户 workspace 里的文件；"
              "write(path, content) 写文件；edit(path, old_text, new_text) 按原文替换一行或一段；"
