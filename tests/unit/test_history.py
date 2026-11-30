@@ -4,14 +4,30 @@
 - 含已归档的行也返回（归档只是折进摘要，不是删除）；
 - limit 默认 100、上限 200，非法值回退到默认，0 夹到 1；
 - 空库返回 []，不抛异常。
+- 模型失败的一轮：用户提问仍进 chat_log（只有 user 行），刷新后
+  提问不消失；重复失败不重复记（2026-11-30 的 400 那轮就是例子：
+  “穿越到古代”那句只进了 checkpoint，没进 chat_log）。
 """
 import unittest
 from datetime import datetime, timezone
+from unittest import mock
 
 from tests.helpers import fresh_tenant_data
-from app.chat_service import get_history
+import app.chat_service as chat_service_mod
+from app.chat_service import ChatService, get_history
 from agent.tenant import tenant_db
 from store import create_store
+
+
+class _FailingGraph:
+    """invoke / stream 都立刻抛错的假图（模拟模型 400/闪断）。"""
+
+    def invoke(self, initial_state, config=None):
+        raise RuntimeError("模型调用失败：400")
+
+    def stream(self, initial_state, config=None, stream_mode=None):
+        raise RuntimeError("模型调用失败：400")
+        yield  # noqa: unreachable - 让它成为生成器函数
 
 
 def _seed(tenant, pairs):
@@ -55,3 +71,37 @@ class TestGetHistory(unittest.TestCase):
             self.assertEqual(len(get_history("demo", limit=0)), 1)
             self.assertEqual(len(get_history("demo", limit="abc")), 6)
             self.assertEqual(len(get_history("demo", limit=None)), 6)
+
+
+class TestFailedTurnKeepsQuestion(unittest.TestCase):
+    def test_chat_failure_records_user_message(self):
+        with fresh_tenant_data():
+            with mock.patch.object(chat_service_mod, "has_api_key",
+                                   return_value=True):
+                svc = ChatService(graph_builder=lambda tenant: _FailingGraph())
+                with self.assertRaises(RuntimeError):
+                    svc.chat("demo", "如果穿越到了古代，古人能听懂我说话吗")
+            msgs = get_history("demo")
+            self.assertEqual([(m["role"], m["content"]) for m in msgs],
+                             [("user", "如果穿越到了古代，古人能听懂我说话吗")])
+
+    def test_repeat_failure_does_not_duplicate(self):
+        with fresh_tenant_data():
+            with mock.patch.object(chat_service_mod, "has_api_key",
+                                   return_value=True):
+                svc = ChatService(graph_builder=lambda tenant: _FailingGraph())
+                for _ in range(2):
+                    with self.assertRaises(RuntimeError):
+                        svc.chat("demo", "同一句问两遍")
+            self.assertEqual(len(get_history("demo")), 1)
+
+    def test_stream_failure_records_user_message(self):
+        with fresh_tenant_data():
+            with mock.patch.object(chat_service_mod, "has_api_key",
+                                   return_value=True):
+                svc = ChatService(graph_builder=lambda tenant: _FailingGraph())
+                events = list(svc.chat_stream("demo", "流式也失败"))
+            self.assertEqual(events[-1]["type"], "error")
+            msgs = get_history("demo")
+            self.assertEqual([(m["role"], m["content"]) for m in msgs],
+                             [("user", "流式也失败")])

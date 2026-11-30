@@ -163,8 +163,10 @@ class ChatService:
                  "due_notifications": [], "guardrail_note": note},
                 self.loop_config, thread_id=sid)
         except TimeoutError as e:
+            self._append_failed_user_message(tenant, user_text)
             raise RuntimeError(f"模型调用超时：{e}")
         except Exception as e:  # noqa: BLE001 - 模型接口报错时原样告诉用户
+            self._append_failed_user_message(tenant, user_text)
             raise RuntimeError(f"模型调用失败：{e}")
         reply = _extract_reply(result)
         self._record_turn(tenant, sid, user_text, reply, started_at)
@@ -310,10 +312,12 @@ class ChatService:
                         yield {"type": "status", "stage": "final",
                                "text": "正在整理回答…"}
         except TimeoutError as e:
+            self._append_failed_user_message(tenant, user_text)
             yield {"type": "error", "code": "model_error",
                    "message": f"模型调用超时：{e}"}
             return
         except Exception as e:  # noqa: BLE001 - 模型失败变 error 事件
+            self._append_failed_user_message(tenant, user_text)
             yield {"type": "error", "code": "model_error",
                    "message": f"模型调用失败：{e}"}
             return
@@ -365,6 +369,24 @@ class ChatService:
                 now = datetime.now(timezone.utc).isoformat()
                 store.append_chat(now, "user", user_text)
                 store.append_chat(now, "assistant", reply_text)
+        except Exception:
+            pass
+
+    def _append_failed_user_message(self, tenant: str,
+                                    user_text: str) -> None:
+        """模型失败时只记用户这一句进 chat_log（没有回复可记）：
+        不然刷新后这句提问就凭空消失——提问本身是事实，就算模型没答
+        上来。幂等：尾行已是同一句时不重复记（save_memory 半路失败
+        的极端情况）。失败不阻塞（主错误已经要返回了）。"""
+        try:
+            with tenant_db(tenant) as conn:
+                store = create_store(conn)
+                rows = store.list_all_chat_rows()
+                if (rows and rows[-1][2] == "user"
+                        and rows[-1][3] == user_text):
+                    return
+                store.append_chat(datetime.now(timezone.utc).isoformat(),
+                                  "user", user_text)
         except Exception:
             pass
 
