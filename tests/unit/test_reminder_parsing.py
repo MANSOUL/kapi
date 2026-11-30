@@ -9,9 +9,9 @@
 import unittest
 from datetime import datetime
 
-from tests.helpers import fresh_tenant_data, reminder_rows
+from tests.helpers import (
+    facts_rows, fresh_tenant_data, reminder_rows, todos_rows)
 from agent.memory import extract_explicit, parse_reminder_time
-from agent.tenant import tenant_db
 
 NOW = datetime(2026, 11, 26, 18, 0)  # 周四 18:00
 TODAY = NOW.date()
@@ -186,10 +186,8 @@ class TestExtractExplicitLegacy(_ExtractCase):
     def test_remember_fact(self):
         r = extract_explicit("记住，我在上海", "demo", now=NOW)
         self.assertEqual(r["facts"], 1)
-        with tenant_db("demo") as conn:
-            row = conn.execute(
-                "SELECT value FROM facts WHERE value LIKE '%上海%'").fetchone()
-        self.assertIsNotNone(row)
+        # P7：事实落在 memory/facts.md，不再读 SQLite 的 facts 表。
+        self.assertTrue(any("上海" in v for _, v in facts_rows("demo")))
 
     def test_dont_forget_fact(self):
         r = extract_explicit("别忘了带钥匙", "demo", now=NOW)
@@ -199,17 +197,14 @@ class TestExtractExplicitLegacy(_ExtractCase):
         extract_explicit("记住，我在上海", "demo", now=NOW)
         r = extract_explicit("记住，我在上海", "demo", now=NOW)
         self.assertEqual(r["facts"], 0)
-        with tenant_db("demo") as conn:
-            n = conn.execute("SELECT COUNT(*) FROM facts").fetchone()[0]
-        self.assertEqual(n, 1)
+        self.assertEqual(len(facts_rows("demo")), 1)
 
     def test_todo_split_three(self):
         r = extract_explicit("待办事项：买牛奶、跑步、看书", "demo", now=NOW)
         self.assertEqual(r["todos"], 3)
-        with tenant_db("demo") as conn:
-            rows = conn.execute(
-                "SELECT text FROM todos ORDER BY id").fetchall()
-        self.assertEqual([t for (t,) in rows], ["买牛奶", "跑步", "看书"])
+        # P7：待办落在 memory/todos.md，不再读 SQLite 的 todos 表。
+        self.assertEqual([t for _, t, _ in todos_rows("demo")],
+                         ["买牛奶", "跑步", "看书"])
 
     def test_evening_8_before_reminder(self):
         r = extract_explicit("晚上 8 点提醒我喝水", "demo", now=NOW)

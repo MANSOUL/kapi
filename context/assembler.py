@@ -22,7 +22,7 @@ try:
         estimate_tokens,
     )
     from model.client import has_api_key
-    from store import create_store
+    from store import create_store, file_state
 except ImportError:  # 以脚本方式运行 python3 agent/app.py 时，项目根目录不在 path 上
     import sys
     from pathlib import Path
@@ -36,7 +36,7 @@ except ImportError:  # 以脚本方式运行 python3 agent/app.py 时，项目�
         estimate_tokens,
     )
     from model.client import has_api_key
-    from store import create_store
+    from store import create_store, file_state
 
 from langchain_core.messages import HumanMessage, SystemMessage
 
@@ -109,23 +109,25 @@ def assemble_context(tenant: str, llm=None, max_turns=None, max_chars=None,
     truncated = False
     with tenant_db(tenant) as conn:
         store = create_store(conn)
+        # P7：facts / todos / reminders / 待送达提醒读工作区文件
+        # （store/file_state.py），拼出来的字符串格式与原来一字不差。
         facts = "\n".join(
-            f"- {k}: {v}" for k, v in store.get_facts())
+            f"- {k}: {v}" for k, v in file_state.get_facts(tenant))
         summary = store.latest_summary()
-        # 待办与提醒：只读 pending 的；待送达的 due 提醒只读 delivered=0 的，
-        # 拼进 system prompt 后由 save_memory 标记已送达。
+        # 待办与提醒：只读 pending 的；待送达的 due 提醒只读提醒行上
+        # status='due' 的，拼进 system prompt 后由 save_memory 标记已送达。
         # 提醒列表只列 pending 的——已到点的提醒只走【待提醒】这一条路，
         # 送达后行状态翻成 notified，不再列出（Bug 4：旧版把 due 的行也列在
         # 这里，模型每轮都看到、每轮都再说一遍）。
         todos = "\n".join(
-            f"- [{tid}] {t}" for tid, t in store.list_pending_todos())
+            f"- [{tid}] {t}" for tid, t in file_state.list_pending_todos(tenant))
         reminders = "\n".join(
             f"- [{rid}] {t}（{d or '时间未定，需确认上下午'}，"
             f"{'每天' if r == 'daily' else '一次'}，{s}）"
-            for rid, t, d, r, s in store.list_pending_reminders())
+            for rid, t, d, r, s in file_state.list_pending_reminders(tenant))
         due_notifications = [
-            {"id": nid, "text": t, "due_at": d}
-            for nid, t, d in store.list_undelivered_notifications()]
+            {"id": rid, "text": t, "due_at": d}
+            for rid, t, d in file_state.list_due_reminders(tenant)]
         rows = store.list_active_chat_rows()
         turns = []
         for rowid, ts, role, content in rows:
@@ -193,7 +195,8 @@ def messages_cover_history(messages) -> bool:
     return len(real) > 1
 
 
-def build_system_prompt(ctx: dict, include_history: bool = True) -> str:
+def build_system_prompt(ctx: dict, include_history: bool = True,
+                        user_text: str | None = None) -> str:
     """拼系统提示：待送达提醒 → 摘要 → 长期事实 → 最近对话 → 待办/提醒 → 工具说明。
     待送达提醒放最前面，模型先看到、先当面提醒用户。
     系统提示和最新用户消息永远不截断，只截旧历史/旧事实。
@@ -201,6 +204,11 @@ def build_system_prompt(ctx: dict, include_history: bool = True) -> str:
     include_history=False 时不拼“最近的对话”：调用方在消息列表
     里已经带了同一段历史时用（去重，见 messages_cover_history）。
     摘要、事实、待办、提醒不受影响，照常拼——它们不在消息列表里。
+
+    user_text 给了就按需加载技能全文（P7）：skills/loader.match_skills
+    对本轮用户消息做确定性关键词匹配，命中的技能全文追加在最后；
+    没命中就不拼——技能摘要一直在 TOOLS_DOC 里，全文不常驻系统提示。
+    加载失败时静默跳过，绝不阻塞拼提示。
     """
     system = SYSTEM_PROMPT + "\n" + TOOLS_DOC
     for n in ctx.get("due_notifications") or []:
@@ -216,4 +224,12 @@ def build_system_prompt(ctx: dict, include_history: bool = True) -> str:
         system += f"\n\n未完成的待办：\n{ctx['todos']}"
     if ctx.get("reminders"):
         system += f"\n\n提醒：\n{ctx['reminders']}"
+    if user_text:
+        try:
+            from skills.loader import skill_prompt_block
+            skills_block = skill_prompt_block(user_text)
+        except Exception:
+            skills_block = ""
+        if skills_block:
+            system += "\n\n" + skills_block
     return system

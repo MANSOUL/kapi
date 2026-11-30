@@ -7,15 +7,11 @@ ARCHITECTURE.md 第五节）：沙箱管“命令在哪里跑”，这里只管
 - ask：写到工作区之外的路径、以及将来需要人工确认的工具——
   本阶段没有审批通道，所以 ask 的行为 = 记一条审计日志 + 拒绝
   执行并返回“需要确认”的错误，绝不偷偷放行。
-- allow：读类工具（读文件、列目录、搜文件、读记忆、列待办/提醒）
-  和租户内数据库写操作（记事实、加待办、设提醒——这是产品的
-  核心功能，且只写本租户的库；等有了审批通道再考虑要不要收紧）；
-  以及**工作区内的写文件**和**沙箱内执行命令**：这两者的破坏半径
+- allow：读文件（read）、取网页（fetch）、沙箱内执行命令（exec），
+  以及**工作区内的写文件/改文件**（write/edit）：这几者的破坏半径
   都是本租户自己的工作区——写文件有 safe_path 二次 confinement，
   执行命令跑在 --read-only、--network none、--cap-drop ALL 的沙箱
-  容器里，只能动工作区文件。P3 曾把它们一律划为 ask（无审批通道
-  = 拒绝），结果做网页（/files/）功能整个不可用，是回归；
-  2026-11-27 修正为按路径/沙箱放行，越出工作区的写操作仍走 ask。
+  容器里，只能动工作区文件。越出工作区的写操作仍走 ask。
 
 每个工具调用执行前都过 check_permission（检查点在
 tools/executor.py），默认策略是 deny——注册表里没有的工具名
@@ -33,27 +29,14 @@ ASK = "ask"
 DENY = "deny"
 
 # 默认策略：没写进来的工具名一律 deny（未知工具拒绝）。
+# P7 原语（5 个）：read/fetch/exec 直接 allow；write/edit 的基础值是
+# ask，但 check_permission 按路径定——在工作区内 allow，之外 ask。
 DEFAULT_POLICIES = {
-    # 读类：allow。
-    "read_file": ALLOW,
-    "list_workspace": ALLOW,
-    "search_file": ALLOW,
-    "remember_fact": ALLOW,
-    "recall_fact": ALLOW,
-    "search_facts": ALLOW,
-    "list_facts": ALLOW,
-    "list_todos": ALLOW,
-    "list_reminders": ALLOW,
-    "browse_page": ALLOW,
-    # 租户内数据库写：allow（核心功能，只写本租户的库）。
-    "add_todo": ALLOW,
-    "complete_todo": ALLOW,
-    "add_reminder": ALLOW,
-    "update_reminder": ALLOW,
-    # 写文件 / 执行命令：路径在工作区内、或沙箱内执行时 allow；
-    # 写到工作区之外时 ask（无审批通道 = 审计 + 拒绝），见 check_permission。
-    "write_file": ASK,
-    "run_command": ALLOW,
+    "read": ALLOW,
+    "fetch": ALLOW,
+    "exec": ALLOW,
+    "write": ASK,
+    "edit": ASK,
 }
 
 # 审计日志：进程内列表（测试可读；生产上同时记 logging，见 log_audit）。
@@ -82,14 +65,14 @@ def check_permission(tool_name: str, tenant: str = "",
     决定是 allow / ask / deny 之一；未知工具名直接 deny。
     本函数只做决定，不记日志、不执行——记日志是 executor 的事。
 
-    write_file 是唯一的“按参数定”的工具：路径在工作区内 allow，
-    越出工作区 ask（无审批通道 = 拒绝）；run_command 在沙箱内跑，
+    write/edit 是“按参数定”的工具：路径在工作区内 allow，
+    越出工作区 ask（无审批通道 = 拒绝）；exec 在沙箱内跑，
     破坏半径与写文件相同，直接 allow。
     """
     policy = DEFAULT_POLICIES.get(tool_name)
     if policy is None:
         return DENY, f"未知工具：{tool_name}（默认拒绝）"
-    if tool_name == "write_file":
+    if tool_name in ("write", "edit"):
         if _is_workspace_path((args or {}).get("path", "")):
             return ALLOW, ""
         return ASK, (f"工具 {tool_name} 要写到工作区之外，"
@@ -102,7 +85,11 @@ def check_permission(tool_name: str, tenant: str = "",
 
 def log_audit(tenant: str, tool_name: str, decision: str,
               reason: str = "", args: dict | None = None) -> dict:
-    """记一条审计日志（进程内列表 + logging），返回这条记录。"""
+    """记一条审计日志（进程内列表 + logging），返回这条记录。
+
+    另外 best-effort 落盘到本租户库的 audit_log 表（store/audit.py）：
+    任何异常都吞掉，绝不阻塞聊天；租户为空时不落盘。
+    """
     entry = {"ts": datetime.now(timezone.utc).isoformat(),
              "tenant": tenant, "tool": tool_name, "decision": decision,
              "reason": reason,
@@ -110,6 +97,20 @@ def log_audit(tenant: str, tool_name: str, decision: str,
     AUDIT_LOG.append(entry)
     logger.info("tool_audit tenant=%s tool=%s decision=%s reason=%s",
                 tenant, tool_name, decision, reason)
+    if tenant:
+        try:
+            from agent.tenant import tenant_db
+            from store.audit import ensure_audit_table, record_audit
+            conn = tenant_db(tenant)
+            try:
+                ensure_audit_table(conn)
+                record_audit(conn, tenant, tool_name, decision, reason,
+                             entry["args"])
+                conn.commit()
+            finally:
+                conn.close()
+        except Exception:  # noqa: BLE001 - 审计落盘绝不阻塞聊天
+            pass
     return entry
 
 

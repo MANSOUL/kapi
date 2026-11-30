@@ -73,6 +73,15 @@ class AgentState(TypedDict):
     guardrail_note: str  # 注入检查命中时系统提示里的标注（没命中为空串）
 
 
+def _last_user_text(messages) -> str | None:
+    """取消息列表里最后一条用户消息的文本（本轮用户原话），供技能
+    按需加载做关键词匹配；没有用户消息时返回 None（不加载技能全文）。"""
+    for m in reversed(messages or []):
+        if isinstance(m, HumanMessage) and isinstance(m.content, str):
+            return m.content or None
+    return None
+
+
 def _system_prompt(state: AgentState) -> str:
     """拼系统提示（实现在 context/assembler.build_system_prompt，
     这里只把 state 转成 ctx 传过去；注入标注有就追加在最后）。
@@ -92,7 +101,8 @@ def _system_prompt(state: AgentState) -> str:
     }
     prompt = build_system_prompt(
         ctx, include_history=not messages_cover_history(
-            state.get("messages")) )
+            state.get("messages")),
+        user_text=_last_user_text(state.get("messages")))
     note = state.get("guardrail_note") or ""
     if note:
         prompt += "\n\n" + note
@@ -180,7 +190,7 @@ def build_graph(tenant: str, loop_config: AgentLoopConfig | None = None,
         return {"messages": [reply], "steps": state["steps"] + 1}
 
     def call_tools(state: AgentState) -> dict:
-        """工具节点：逐个执行最后一条 AIMessage 里的工具调用。
+        """工具节点：并行执行最后一条 AIMessage 里的工具调用。
 
         原来是 langchain 的 ToolNode；P3 改成自己的节点，只为了让
         钩子（beforeToolCall 可拦截、afterToolCall 可改写）和权限
@@ -188,31 +198,58 @@ def build_graph(tenant: str, loop_config: AgentLoopConfig | None = None,
         func（里面已经包了一层 executor：参数校验 → 权限 → 执行 →
         审计），这里不再重复调一次 executor，避免审计记两遍。
         未知工具名直接返回权限拒绝（默认拒绝），不执行。
+
+        并行（P7）：先按原顺序依次 fire beforeToolCall 钩子（被拦截
+        的直接用拦截结果、不执行）；未被拦截的用 ThreadPoolExecutor
+        并行跑（每个的执行逻辑和串行时完全一致）；结果收集完再按
+        原顺序 fire afterToolCall；最后按原始调用顺序拼 ToolMessage
+        列表返回。
         """
         last = state["messages"][-1]
-        out_messages = []
-        for tc in (last.tool_calls or []):
+        tool_calls = list(last.tool_calls or [])
+
+        def _run_one(tc):
+            name = tc.get("name", "")
+            args = tc.get("args") or {}
+            tool_obj = tools_by_name.get(name)
+            if tool_obj is None:
+                reason = f"未知工具：{name}（默认拒绝）"
+                log_audit(tenant, name, DENY, reason, args)
+                return f"权限拒绝：{reason}"
+            try:
+                func = getattr(tool_obj, "func", None)
+                if func is not None:
+                    return func(**args)
+                return tool_obj.invoke(args)
+            except Exception as e:  # noqa: BLE001 - 工具异常变文本
+                return f"调用 {name} 失败：{e}"
+
+        # 1. 按原顺序依次 fire beforeToolCall；被拦截的不执行。
+        results = [None] * len(tool_calls)
+        pending = []
+        for i, tc in enumerate(tool_calls):
             name = tc.get("name", "")
             args = tc.get("args") or {}
             intercepted = hooks.fire_before_tool_call(name, args)
             if intercepted is not None:
-                result = intercepted
+                results[i] = intercepted
             else:
-                tool_obj = tools_by_name.get(name)
-                if tool_obj is None:
-                    reason = f"未知工具：{name}（默认拒绝）"
-                    log_audit(tenant, name, DENY, reason, args)
-                    result = f"权限拒绝：{reason}"
-                else:
-                    try:
-                        func = getattr(tool_obj, "func", None)
-                        if func is not None:
-                            result = func(**args)
-                        else:
-                            result = tool_obj.invoke(args)
-                    except Exception as e:  # noqa: BLE001 - 工具异常变文本
-                        result = f"调用 {name} 失败：{e}"
-            result = hooks.fire_after_tool_call(name, args, result)
+                pending.append(i)
+        # 2. 未被拦截的并行执行。
+        if pending:
+            from concurrent.futures import ThreadPoolExecutor
+            with ThreadPoolExecutor(
+                    max_workers=max(1, len(pending))) as pool:
+                futures = {pool.submit(_run_one, tool_calls[i]): i
+                           for i in pending}
+                for fut, i in futures.items():
+                    results[i] = fut.result()
+        # 3. 按原顺序 fire afterToolCall，按原始调用顺序拼 ToolMessage。
+        out_messages = []
+        for i, tc in enumerate(tool_calls):
+            name = tc.get("name", "")
+            args = tc.get("args") or {}
+            result = hooks.fire_after_tool_call(name, args, results[i])
             out_messages.append(ToolMessage(
                 content=result if isinstance(result, str) else str(result),
                 tool_call_id=tc.get("id", "")))

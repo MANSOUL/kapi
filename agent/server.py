@@ -16,8 +16,8 @@ app/chat_service.chat_with_events()、返回 JSON。业务逻辑（图、工具�
 RuntimeError，见 do_POST 的异常分支）。
 提醒调度器（2026-11-26）：启动时起一个守护线程，每 30 秒扫一次本租户
 （单租户容器）或 DATA_DIR 下所有租户（老的多租户进程模式）的 reminders，
-到点的写进 pending_notifications 表；下次用户来聊天时，recall_memory
-会把未送达的提醒拼在系统提示最前面当面告诉用户。注意：这个 agent 只有
+到点的行在文件里翻成 due；下次用户来聊天时，recall_memory
+会把 due 的提醒拼在系统提示最前面当面告诉用户。注意：这个 agent 只有
 网页聊天框，没有向用户手机推送的通道，所以“到点提醒”实际是“到点后下次
 聊天时提醒”，不要在任何地方假装能推送（见 README 能力边界）。
 """
@@ -84,7 +84,7 @@ def _reminder_tenants():
         return [TENANT_ID]
     try:
         return [p.name for p in DATA_DIR.iterdir()
-                if p.is_dir() and (p / "memory.db").exists()]
+                if p.is_dir() and (p / "workspace").is_dir()]
     except OSError:
         return []
 

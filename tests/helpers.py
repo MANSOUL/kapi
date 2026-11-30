@@ -1,10 +1,14 @@
-"""测试共用工具：临时租户数据目录、测试 token 签发、提醒行读取。
+"""测试共用工具：临时租户数据目录、测试 token 签发、文件状态读取。
 
 数据隔离规则：每个测试用 fresh_tenant_data() 拿到一个全新的临时
 DATA_DIR（patch agent.tenant.DATA_DIR 和 agent.config.DATA_DIR，
 tenant_db / tenant_dirs 都走这两个），跑完自动删掉，绝不碰项目 data/。
 唯一的例外是调度器线程测试（见 test_reminder_tools.py 的说明），
 它用包默认的临时 DATA_DIR，因为后台线程在测试方法返回后还在跑。
+
+P7：facts / todos / reminders 不再存 SQLite，改读租户工作区
+memory/ 下的文件（store/file_state.py）。下面的 *_rows 助手
+返回的元组形状与旧 DB 查询一字不差，调用方不用改断言。
 """
 import hashlib
 import hmac
@@ -39,12 +43,25 @@ def fresh_tenant_data():
 
 
 def reminder_rows(tenant: str):
-    """读某租户 reminders 表全部行：(id, text, due_at, repeat, status)。"""
-    from agent.tenant import tenant_db
-    with tenant_db(tenant) as conn:
-        return conn.execute(
-            "SELECT id, text, due_at, repeat, status FROM reminders"
-            " ORDER BY id").fetchall()
+    """读某租户全部提醒行：(id, text, due_at, repeat, status)。
+
+    P7：读 memory/reminders.md（store/file_state.list_all_reminders），
+    due_at 是带时区的 isoformat()，与 parse_reminder_time 的输出格式一致。
+    """
+    from store import file_state
+    return file_state.list_all_reminders(tenant)
+
+
+def facts_rows(tenant: str):
+    """读某租户全部事实：(key, value)，文件顺序。"""
+    from store import file_state
+    return file_state.get_facts(tenant)
+
+
+def todos_rows(tenant: str):
+    """读某租户全部待办：(id, text, status)，未完成在前。"""
+    from store import file_state
+    return file_state.list_all_todos(tenant)
 
 
 def hm_of(due_at: str):

@@ -346,3 +346,30 @@ pi-agent（badlogic/pi-mono，开源，读了实际仓库结构）。结论出�
 3. **P4 做不做**：浏览器按租户隔离、Postgres、checkpointer 三项里，有没有现在就想做的？
 4. **提醒那两个遗留 bug**（答完上下午还要再确认一次、重复提醒没去重）：
    在重构里顺手修，还是重构完再说？
+
+## 七、P7：技能层（原语 5 个 + 技能 4 个，状态文件化）
+
+- **内置原语只留 5 个**：`read(path, offset=0, limit=4000)` / `write(path, content)` /
+  `edit(path, old_text, new_text)` / `exec(command)` / `fetch(url, screenshot=False)`。
+  16 个旧业务工具（`remember_fact` / `add_todo` / `add_reminder` 等）全部退役，
+  不再出现在 `TOOLS_DOC` 里；原语只做文件读写、跑命令、开网页，不懂任何业务。
+- **技能 4 个**（`skills/<name>/SKILL.md` + `skills/loader.py`）：memory（记住长期事实）、
+  todo（管待办）、reminder（设提醒/改提醒）、webpage（做网页给链接）。
+  每个技能文件固定写：名字 / 一句话 / 触发条件 / 步骤（调哪个原语、对哪个文件做什么）/
+  验收标准 / 禁忌。上下文组装时按关键词命中（`match_skills`）把技能全文拼进系统提示
+  （`skill_prompt_block`），没命中的技能不占上下文；流程规则只写进技能文件，
+  `SYSTEM_PROMPT` 里只留 grounding 规则（没调工具不许说“已记下/已设好”、
+  【待提醒】先当面说、网页给相对链接 `/files/<文件>`、例子不是用户说过的话）。
+- **状态文件化**：记忆/待办/提醒不再走 SQLite 表，改存在租户工作区 `memory/` 下的
+  三个文件：`facts.md`（每行 `- key: value`）、`todos.md`（每行 `- [ ] #<id> <内容>` /
+  `- [x] #<id> <内容>`）、`reminders.md`（每行 `- [ ] #<id> [pending] <YYYY-MM-DD HH:MM>
+  <once|daily> <内容>`；到点变 `[due]`，已当面提醒变 `- [x] #<id> [notified] …`；
+  时间是 Asia/Shanghai 本地时间）。技能步骤一律“先读文件查去重，再末尾加行/按行 edit”，
+  id 取现有最大 + 1；提醒去重窗口为同内容、同时间 ±5 分钟。
+- **审计落盘**：原语每次执行都记一笔审计日志（工具名、参数、结果、租户、时间），
+  走 tools/executor.py 的执行器，技能本身不直接写审计，只调原语。
+- **循环控制**：`MAX_TOOL_ROUNDS` 提到 5（一轮里模型最多调 5 轮原语，之后强制收尾回答；
+  协调员接线时把 `agent/config.py` / `loop/config.py` 里的默认值从 3 改成 5）；
+  同一轮里模型并行发出多个无依赖的原语调用时，并行执行、结果一起回填给模型，
+  有依赖的（比如先 `read` 再 `write`）仍按顺序跑（`infra/graph.py` 的 `call_tools`
+  用 ThreadPoolExecutor 并行跑无依赖调用，结果按原始调用顺序回填）。

@@ -9,7 +9,16 @@
   列表里），但事实还在（彩虹密码进系统提示），回答仍能引用上一轮
   的工具结果；换一个新会话问同样的问题，系统提示里有“最近的对话”
   （跨会话历史不丢）。
+
+P7 失败原因定位（test_second_turn_system_prompt_has_no_history_text）：
+实测第一轮回复是“好的，权限拒绝：未知工具：remember_fact（默认拒绝）”——
+旧 remember_fact 工具已随 16 工具撤下，模型调它只会得到未知工具拒绝，
+不是技能注入、也不是新提示词结构的问题。去重行为本身
+（messages_cover_history / include_history=False）没变，所以只把
+假模型的工具调用换成 read/write 原语（按 memory 技能步骤：先读
+memory/facts.md 再写回），断言目标不变。
 """
+import json
 import unittest
 from unittest import mock
 
@@ -24,10 +33,16 @@ from app.chat_service import ChatService
 from session.session import SessionManager
 
 SEEN_SYSTEM_PROMPTS = []
+FACTS_HEADER = "# Kapi 记忆（每行一条：- key: value）"
 
 
 class _RecordingLLM:
-    """按剧本回应的假模型，同时记下每次收到的系统提示。"""
+    """按剧本回应的假模型，同时记下每次收到的系统提示。
+
+    记事实时按 memory 技能走原语：先 read 读 memory/facts.md，
+    再 write 写回；问密码时只认消息列表里上一轮工具调用参数里的
+    1234，不读系统提示里的事实。
+    """
 
     def __init__(self, *args, **kwargs):
         pass
@@ -40,22 +55,43 @@ class _RecordingLLM:
                        if isinstance(m, SystemMessage)), "")
         SEEN_SYSTEM_PROMPTS.append(system)
         tool_msgs = [m for m in messages if isinstance(m, ToolMessage)]
+        prior_calls = []
         last_human = ""
         for m in messages:
             if isinstance(m, HumanMessage):
                 last_human = m.content if isinstance(m.content, str) else ""
+            elif isinstance(m, AIMessage):
+                prior_calls.extend(m.tool_calls or [])
         if "彩虹密码是多少" in last_human:
-            for tm in tool_msgs:
-                if "1234" in (tm.content or ""):
+            for tc in prior_calls:
+                if "1234" in json.dumps(tc.get("args", {}),
+                                        ensure_ascii=False):
                     return AIMessage(content="彩虹密码是 1234")
             return AIMessage(content="我不知道彩虹密码。")
+        if "记住彩虹密码是 1234" in last_human:
+            names = [c.get("name", "") for c in prior_calls]
+            if "write" in names:
+                return AIMessage(content="记住了，彩虹密码是 1234")
+            if "read" in names:
+                content = tool_msgs[-1].content if tool_msgs else ""
+                if not content or content == "文件不存在":
+                    new_content = f"{FACTS_HEADER}\n- 彩虹密码: 1234\n"
+                elif "彩虹密码" in content:
+                    new_content = content
+                else:
+                    new_content = (content.rstrip("\n")
+                                   + "\n- 彩虹密码: 1234\n")
+                return AIMessage(content="", tool_calls=[{
+                    "name": "write",
+                    "args": {"path": "memory/facts.md",
+                             "content": new_content},
+                    "id": "call-2", "type": "tool_call"}])
+            return AIMessage(content="", tool_calls=[{
+                "name": "read",
+                "args": {"path": "memory/facts.md"},
+                "id": "call-1", "type": "tool_call"}])
         if tool_msgs:
             return AIMessage(content=f"好的，{tool_msgs[-1].content}")
-        if "记住彩虹密码是 1234" in last_human:
-            return AIMessage(content="", tool_calls=[{
-                "name": "remember_fact",
-                "args": {"key": "彩虹密码", "value": "1234"},
-                "id": "call-1", "type": "tool_call"}])
         return AIMessage(content="好的。")
 
 

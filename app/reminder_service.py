@@ -1,7 +1,7 @@
 """提醒用例（应用层）：设/改/查/到点。
 
 编排提醒这一个用例，不认识 HTTP、SQL、LangGraph 图细节：解析走
-domain/reminder，落盘走 store/（create_store 按 STORE_BACKEND 选实现），
+domain/reminder，落盘走 store/file_state.py（工作区 memory/ 文件），
 时间词剥离的正则和 agent/memory.py 的 extract_explicit 共用同一份
 写法（见 _strip_time_words）。
 
@@ -26,7 +26,7 @@ try:
         parse_reminder_time,
         reminder_tz,
     )
-    from store import create_store
+    from store import create_store, file_state
 except ImportError:  # 以脚本方式跑时项目根目录在 path 上
     import sys
     from pathlib import Path
@@ -40,7 +40,7 @@ except ImportError:  # 以脚本方式跑时项目根目录在 path 上
         parse_reminder_time,
         reminder_tz,
     )
-    from store import create_store
+    from store import create_store, file_state
 
 # 裸上下午回答：只有这几个词才算澄清（不含时间、不含其它内容），
 # 多一个字都不接——接错了会把一句正常聊天当成设提醒。
@@ -119,17 +119,15 @@ class ReminderService:
         if not parsed.get("due_at"):
             return (f"“{time_text or text}”里没解析出时间，这条提醒还没存。"
                     f"请问用户具体几点（比如“早上8点”或“19:20”）。")
-        with tenant_db(tenant) as conn:
-            store = create_store(conn)
-            existing = store.find_pending_reminder_near(
-                text.strip(), parsed["due_at"])
-            if existing:
-                when = (existing[2] or "").replace("T", " ").split("+")[0]
-                return (f"已经有一条相同的提醒：{text.strip()}，时间 {when}"
-                        f"（{due_day_label(existing[2])}，"
-                        f"{'每天' if existing[3] == 'daily' else '一次'}），"
-                        f"不用再设了。")
-            store.add_reminder(text.strip(), parsed)
+        existing = file_state.find_pending_reminder_near(
+            tenant, text.strip(), parsed["due_at"])
+        if existing:
+            when = (existing[2] or "").replace("T", " ").split("+")[0]
+            return (f"已经有一条相同的提醒：{text.strip()}，时间 {when}"
+                    f"（{due_day_label(existing[2])}，"
+                    f"{'每天' if existing[3] == 'daily' else '一次'}），"
+                    f"不用再设了。")
+        file_state.add_reminder(tenant, text.strip(), parsed)
         when = parsed["due_at"].replace("T", " ").split("+")[0]
         return (f"已设好提醒：{text.strip()}，时间 {when}"
                 f"（{due_day_label(parsed['due_at'])}，"
@@ -146,16 +144,14 @@ class ReminderService:
         if not parsed.get("due_at"):
             return (f"“{new_time_text}”里没解析出时间，这条提醒还没改。"
                     f"请问用户具体几点（比如“晚上7点20分”或“19:20”）。")
-        with tenant_db(tenant) as conn:
-            store = create_store(conn)
-            row = store.find_reminder_for_update(reminder_id, text)
-            if row is None:
-                return "没有找到要改的那条提醒，请先用 list_reminders 查一下编号。"
-            rid, old_text = row
-            store.update_reminder(rid, parsed["due_at"],
-                                  parsed.get("repeat", "once"))
-            # 这条提醒之前到点产生的未送达通知作废，避免旧时间再冒出来。
-            store.invalidate_notifications(tenant, old_text)
+        row = file_state.find_reminder_for_update(tenant, reminder_id, text)
+        if row is None:
+            return "没有找到要改的那条提醒，请先用 list_reminders 查一下编号。"
+        rid, old_text = row
+        file_state.update_reminder(tenant, rid, parsed["due_at"],
+                                   parsed.get("repeat", "once"))
+        # P7：没有独立的通知行了，改时间本身就把旧 due 行翻回 pending，
+        # 旧通知不会再冒出来，不用再作废什么。
         when = parsed["due_at"].replace("T", " ").split("+")[0]
         return (f"已把提醒「{old_text}」改成 {when}"
                 f"（{due_day_label(parsed['due_at'])}，"
@@ -165,9 +161,7 @@ class ReminderService:
         """列提醒（中文状态，和原来 list_reminders 工具的返回一致）。"""
         status_label = {"pending": "待提醒", "due": "已到点",
                         "notified": "已提醒", "done": "已完成"}
-        with tenant_db(tenant) as conn:
-            store = create_store(conn)
-            rows = store.list_all_reminders()
+        rows = file_state.list_all_reminders(tenant)
         if not rows:
             return "提醒还是空的"
         lines = []
@@ -221,32 +215,31 @@ class ReminderService:
     # -- 到点扫描（调度器调；原来 agent/memory.check_due_reminders
     #    的实现，原样搬过来，只挪位置）-----------------------------------
     def scan_due(self, tenant: str, now=None) -> list:
-        """把到点的 reminders（due_at <= 现在，status=pending）置为 due，
-        并往 pending_notifications 写一条未送达记录（同 text+due_at
-        已有未送达记录时不重复写）。返回本轮变 due 的提醒文本列表。"""
+        """把到点的 reminders（due_at <= 现在，status=pending）置为 due。
+        due 状态直接长在提醒行上，下次聊天时 assemble_context 从文件里
+        读出来当面告诉用户，不再另写 pending_notifications 行。
+        返回本轮变 due 的提醒文本列表。"""
         due_texts = []
         try:
             now_dt = _now_in_tz(now)
-            with tenant_db(tenant) as conn:
-                store = create_store(conn)
-                for rid, rtext, due_at, repeat in store.list_due_candidates():
-                    try:
-                        due = datetime.fromisoformat(due_at)
-                    except ValueError:
-                        continue
-                    if due.tzinfo is None:
-                        due = due.replace(tzinfo=reminder_tz())
-                    if due > now_dt:
-                        continue
-                    store.mark_reminder_due(rid)
-                    store.add_notification_if_absent(tenant, rtext, due_at)
-                    due_texts.append(rtext)
-                    if repeat == "daily":
-                        # 每天重复：下一天同一时间再提醒一次。
-                        nxt = due + timedelta(days=1)
-                        store.add_reminder(
-                            rtext, {"due_at": nxt.isoformat(),
-                                    "repeat": "daily"})
+            for rid, rtext, due_at, repeat in \
+                    file_state.list_due_candidates(tenant):
+                try:
+                    due = datetime.fromisoformat(due_at)
+                except ValueError:
+                    continue
+                if due.tzinfo is None:
+                    due = due.replace(tzinfo=reminder_tz())
+                if due > now_dt:
+                    continue
+                file_state.mark_reminder_due(tenant, rid)
+                due_texts.append(rtext)
+                if repeat == "daily":
+                    # 每天重复：下一天同一时间再提醒一次。
+                    nxt = due + timedelta(days=1)
+                    file_state.add_reminder(
+                        tenant, rtext, {"due_at": nxt.isoformat(),
+                                        "repeat": "daily"})
         except Exception:
             return due_texts
         return due_texts

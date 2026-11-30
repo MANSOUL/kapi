@@ -1,6 +1,7 @@
-"""记忆与上下文：每租户 SQLite 的 facts / chat_log / summaries 三张表，
-外加提醒/记忆改进（2026-11-26）新增的 todos / reminders /
-pending_notifications 三张表。
+"""记忆与上下文：chat_log / summaries 仍在每租户 SQLite 里；
+facts / todos / reminders 在租户工作区 memory/ 的人类可读文件里
+（P7 文件状态层，见 store/file_state.py），pending_notifications
+表不再写——due 状态直接长在提醒行上。
 
 顺序：待送达提醒 → 摘要 → 最近若干轮原文 → 长期事实 → 待办/提醒 → 模型。
 提醒行状态：pending（未到点）→ due（已到点，等送达）→ notified（已当面
@@ -21,7 +22,7 @@ try:
         due_day_label,
         parse_reminder_time,
     )
-    from store import create_store
+    from store import file_state
 except ImportError:  # 以脚本方式运行 python3 agent/app.py 时，项目根目录不在 path 上
     import sys
     from pathlib import Path
@@ -33,24 +34,25 @@ except ImportError:  # 以脚本方式运行 python3 agent/app.py 时，项目�
         due_day_label,
         parse_reminder_time,
     )
-    from store import create_store
+    from store import file_state
 
 
 
-def _remember_fact_once(conn, key: str, value: str) -> bool:
+def _remember_fact_once(tenant: str, key: str, value: str) -> bool:
     """facts 去重写：同一 value 已存在就不重复写。返回是否真的写了。
-    （P0：SQL 在 store/sqlite_store.py，这里只调 store；tools.py 还调这个函数，签名不变。）"""
-    return create_store(conn).remember_fact_once(key, value)
+    （P7：落盘目标从 store 改成 store/file_state 的 facts.md；
+    第一个参数现在是租户名，不再是数据库连接。）"""
+    return file_state.remember_fact_once(tenant, key, value)
 
 
-def _add_todo_row(conn, text: str) -> bool:
-    """写一条待办（去重）。P0：SQL 在 store，这里只调 store；tools.py 还调这个函数，签名不变。"""
-    return create_store(conn).add_todo(text)
+def _add_todo_row(tenant: str, text: str) -> bool:
+    """写一条待办（去重）。P7：落盘目标改成 file_state 的 todos.md。"""
+    return file_state.add_todo(tenant, text)
 
 
-def _add_reminder_row(conn, text: str, parsed: dict) -> bool:
-    """写一条提醒（去重）。P0：SQL 在 store，这里只调 store；tools.py 还调这个函数，签名不变。"""
-    return create_store(conn).add_reminder(text, parsed)
+def _add_reminder_row(tenant: str, text: str, parsed: dict) -> bool:
+    """写一条提醒（去重）。P7：落盘目标改成 file_state 的 reminders.md。"""
+    return file_state.add_reminder(tenant, text, parsed)
 
 
 def extract_explicit(text: str, tenant: str, now=None) -> dict:
@@ -77,18 +79,18 @@ def extract_explicit(text: str, tenant: str, now=None) -> dict:
         with tenant_db(tenant) as conn:
             m = re.search(r"(?:记住|记一下|请记住)[：:，, ]*(.+)$", text)
             if m and _remember_fact_once(
-                    conn, "记住:" + m.group(1).strip()[:30],
+                    tenant, "记住:" + m.group(1).strip()[:30],
                     m.group(1).strip()):
                 result["facts"] += 1
             m = re.search(r"(?:别忘了|不要忘了|别忘记)[：:，, ]*(.+)$", text)
             if m and _remember_fact_once(
-                    conn, "别忘了:" + m.group(1).strip()[:30],
+                    tenant, "别忘了:" + m.group(1).strip()[:30],
                     m.group(1).strip()):
                 result["facts"] += 1
             m = re.search(r"(?:待办事项|待办|代办事项|代办)[：:，, ]*(.+)$", text)
             if m:
                 for item in re.split(r"[、，,；;]", m.group(1)):
-                    if _add_todo_row(conn, item):
+                    if _add_todo_row(tenant, item):
                         result["todos"] += 1
             # 提醒：时间可能在“提醒我”前面（“七点二十分提醒我喝水”、
             # “每天早上8点提醒我喝水”），也可能在后面（“提醒我明天早上8点喝水”）。
@@ -117,7 +119,7 @@ def extract_explicit(text: str, tenant: str, now=None) -> dict:
                 if parsed.get("ambiguous"):
                     result["ambiguous_reminders"].append(what)
                 elif parsed.get("due_at"):
-                    if _add_reminder_row(conn, what, parsed):
+                    if _add_reminder_row(tenant, what, parsed):
                         result["reminders"] += 1
     except Exception:
         return {"facts": 0, "todos": 0, "reminders": 0,
@@ -137,21 +139,20 @@ def check_due_reminders(tenant: str, now=None) -> list:
 
 
 def mark_notifications_delivered(tenant: str, notification_ids) -> None:
-    """把指定 id 的待提醒标记为已送达（delivered=1），下次不再出现。
-    同时把对应的提醒行从 due 翻成 notified——Bug 4 的真正根因：
-    旧版只标了通知，已送达的提醒行还留在 status='due'，而 load_context
-    的提醒列表会把 status='due' 的行一直列出来，模型每轮看到就再说一遍，
-    所以第二轮聊天又出现一次。翻成 notified 后它就从提醒列表里消失，
-    list_reminders 工具里仍能看到（算历史）。"""
+    """把指定 id 的待提醒标记为已送达，下次不再出现。
+
+    P7 新语义：ids 现在是提醒行 id（assemble_context 给的
+    due_notifications 里就是提醒 id，不再有独立的通知行），直接把
+    这些 due 行翻成 notified。没有匹配行时静默跳过。
+    （旧语义 Bug 4 的根因仍在：只标通知不翻提醒行，模型每轮都再说一遍；
+    现在通知和提醒行是同一行，翻一次就够了。）"""
     ids = [i for i in (notification_ids or []) if isinstance(i, int)]
     if not ids:
         return
     try:
-        with tenant_db(tenant) as conn:
-            store = create_store(conn)
-            rows = store.mark_notifications_delivered(tenant, ids)
-            for rtext, due_at in rows:
-                store.mark_reminder_notified(rtext, due_at)
+        for rid, rtext, due_at in file_state.list_due_reminders(tenant):
+            if rid in ids:
+                file_state.mark_reminder_notified(tenant, rtext, due_at)
     except Exception:
         pass
 

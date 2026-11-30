@@ -15,7 +15,7 @@ from urllib.error import URLError
 from gateway.control import tenants as control_mod
 from gateway.infra import runtime as runtime_mod
 from infra import browser_service as browser_svc
-from tools.definitions.browser import browse_page_impl
+from tools.definitions.browser import fetch_page_impl
 
 TENANT_URL = "http://mt-browser-demo:8001"
 SHARED_URL = "http://browser:8001"
@@ -136,14 +136,14 @@ class TestBrowseFallback(unittest.TestCase):
 
     def test_invalid_url_rejected_without_http(self):
         fake = _fake_urlopen_factory(PAYLOAD, PAYLOAD)
-        out = browse_page_impl("demo", "ftp://example.com/x", False,
+        out = fetch_page_impl("demo", "ftp://example.com/x", False,
                                urlopen=fake)
         self.assertIn("只支持 http:// 或 https://", out)
         self.assertEqual(fake.calls, [])
 
     def test_screenshot_path_is_relative_name(self):
         fake = _fake_urlopen_factory(PAYLOAD, PAYLOAD)
-        out = browse_page_impl("demo", "https://example.com", True,
+        out = fetch_page_impl("demo", "https://example.com", True,
                                urlopen=fake)
         self.assertIn("截图已保存：browser-123.png", out)
         # 只返回相对名，不带 /data、租户卷路径等绝对路径。
@@ -155,7 +155,7 @@ class TestBrowseFallback(unittest.TestCase):
     def test_fallback_screenshot_notes_not_in_tenant_volume(self):
         fake = _fake_urlopen_factory(
             URLError("tenant down"), PAYLOAD)
-        out = browse_page_impl("demo", "https://example.com", True,
+        out = fetch_page_impl("demo", "https://example.com", True,
                                urlopen=fake)
         self.assertIn("截图已保存：browser-123.png", out)
         self.assertIn("共享浏览器", out)

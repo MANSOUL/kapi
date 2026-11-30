@@ -25,7 +25,9 @@ multi-tenant-agent/
 │   ├── tenant.py           # 租户校验：tenant_dirs / tenant_db / safe_path / token 校验 /
 │   │                       # is_own_tenant（单租户容器只认自己的租户）
 │   ├── memory.py           # 记忆与上下文：facts/chat_log/summaries、load_context、摘要/截断
-│   ├── tools.py            # 10 个工具：make_tools(tenant)，浏览器实现 browse_page_impl
+│   ├── tools.py            # 工具层：P7 起只留 5 个原语（read/write/edit/exec/fetch），
+│   │                       # 记忆/待办/提醒/做网页的能力由 skills/ 的 4 个技能提供
+│   ├── skills/             # 技能层（P7）：memory/todo/reminder/webpage 各一个 SKILL.md + loader.py
 │   ├── graph.py            # LangGraph 图：AgentState、build_graph、chat()
 │   ├── server.py           # HTTP 服务：页面 + /api/health、/api/chat、/api/me
 │   ├── sandbox.py          # 每会话沙箱：docker 模式 / local 回退（docker 模式支持挂卷）
@@ -133,7 +135,7 @@ docker run --rm -v mt-data-demo:/to -v ./data/demo:/from alpine sh -c 'cp -r /fr
 
 ```
 START → recall_memory → llm ──┬─ tools → llm ──┐
-                              │                 │（循环，最多 3 轮工具）
+                              │                 │（循环，最多 5 轮工具，P7：MAX_TOOL_ROUNDS=5）
                               ├─ final_llm ─────┤（到上限后不带工具再答一次）
                               └─ save_memory → END
 ```
@@ -143,13 +145,14 @@ START → recall_memory → llm ──┬─ tools → llm ──┐
 - **llm**：调模型节点。用 `ChatOpenAI`（`LLM_BASE_URL` / `LLM_API_KEY` / `LLM_MODEL`，
   任何 OpenAI 兼容接口）绑定本租户的那套工具后调用，返回一条 `AIMessage`。
   每调一次 `steps + 1`。
-- **tools**：工具节点（`ToolNode`）。执行的 10 个工具：
-  `run_command`（沙箱白名单命令）、`read_file` / `write_file`（只限本租户工作区）、
-  `list_workspace` / `search_file`（本租户工作区内列文件、搜内容）、
-  `remember_fact` / `recall_fact` / `search_facts` / `list_facts`（本租户记忆）、
-  `browse_page`（浏览器服务）。每个工具函数都闭包了 `tenant`。
-- **final_llm**：工具轮数到上限（默认 3 轮，`MAX_TOOL_ROUNDS` 可调）后还想调工具时走这里：
-  这次不带工具，强制模型直接给回答，和上一版“循环 3 次后再调一次模型”一致。
+- **tools**：工具节点（`ToolNode`）。执行的 5 个原语：
+  `read` / `write` / `edit`（只限本租户工作区）、`exec`（沙箱里跑命令）、
+  `fetch`（浏览器服务：打开网页取标题/正文）。记忆/待办/提醒/做网页不再是
+  工具，改由 `skills/` 的 4 个技能提供：memory（记住长期事实）、todo（管待办）、
+  reminder（设提醒/改提醒）、webpage（做网页给链接），上下文组装时按关键词
+  命中把技能全文拼进系统提示。
+- **final_llm**：工具轮数到上限（默认 5 轮，`MAX_TOOL_ROUNDS` 可调）后还想调工具时走这里：
+  这次不带工具，强制模型直接给回答，和上一版“循环 5 次后再调一次模型”一致。
 - **save_memory**：存记忆节点。把本轮的一问一答写进该租户 `memory.db` 的 `chat_log` 表。
 
 ## 上下文怎么流转（2026-11-26 改进后）
@@ -175,23 +178,29 @@ START → recall_memory → llm → tools → llm → save_memory → END
   摘要 + 事实 + 最近对话超过 `CONTEXT_MAX_CHARS`（默认 12000 字符，约 3000 token）
   时，从最旧一轮开始截，至少保留最后一轮；事实实在太多时再截事实文本。
   系统提示和最新一条用户消息永远不截。
-- **新工具**：`search_facts(keyword)`（在 facts 的 key/value 里模糊搜）、
-  `list_workspace()`（列本租户工作区文件）、`search_file(keyword)`（在工作区
-  文本文件里搜内容，单个文件限 200KB、最多 20 条匹配）。三个都只走本租户
-  的库/目录，`search_file` 不会跟出工作区。
-- **系统提示也改了**：用户说“记住……”“别忘了……”时，模型会被提示去调
-  `remember_fact`；问“你记得我……吗”时，先调 `recall_fact` / `search_facts` 查。
+- **P7 技能层**：记忆/待办/提醒/做网页不再是工具，改由 `skills/` 的 4 个
+  技能提供（memory/todo/reminder/webpage），能力靠 5 个原语实现：读文件用
+  `read`、写回用 `write`、改一行用 `edit`、搜内容用 `exec` 跑 grep。
+  比如查记忆就是读 `memory/facts.md`，设提醒就是往 `memory/reminders.md`
+  末尾加一行。
+- **系统提示也改了**：用户说“记住……”“别忘了……”时，模型会被提示去按
+  memory 技能的步骤记；问“你记得我……吗”时，先读 `memory/facts.md` 查。
 
-**还没做的（明确说出来）**：没有向量/语义检索（`search_facts` 只是 SQL `LIKE`
-模糊匹配，搜不到同义词）；没有 LangGraph checkpointer——图本身仍是无状态的，
+**还没做的（明确说出来）**：没有向量/语义检索（查记忆是读 `memory/facts.md`
+再 grep，只是文本匹配，搜不到同义词）；没有 LangGraph checkpointer——图本身仍是无状态的，
 每次请求现建图，跨轮记忆全靠每租户 SQLite 的 `facts` / `chat_log` / `summaries`
 三张表，不是靠图的 checkpoint；也没有按 token 精确计费（只有字符粗估）。
 
 ## 提醒与记忆是怎么做的（2026-11-26 改进后）
 
+P7 起：记忆/待办/提醒的状态改存在租户工作区 `memory/` 下的 `facts.md`、
+`todos.md`、`reminders.md` 三个文件里，能力由 `skills/` 的 memory/todo/reminder
+三个技能提供（5 个原语读写文件），不再走 SQLite 表和旧的 16 个工具。下文的
+时间解析、去重、追问、核对规则不变，只是落盘位置和调用方式换成了文件+技能。
+
 背景：之前用户跟部署版 agent 说“8 点提醒我喝水”，它口头说“记下了”其
 实没写；再问“你记到哪里了”，它答“记忆还是空的”；还说没法主动在 8 点提醒。
-根因是记忆全靠模型自觉调 `remember_fact`，且系统没有任何定时器/调度器/
+根因是记忆全靠模型自觉调工具记，且系统没有任何定时器/调度器/
 推送通道。下面是改完之后的做法：
 
 - **自动落盘，不依赖模型自觉。** `save_memory` 每轮对用户消息跑确定性抽取
@@ -199,12 +208,12 @@ START → recall_memory → llm → tools → llm → save_memory → END
   （同一内容去重，不重复写）；“待办：买菜、喝水”写 `todos` 表；
   “提醒我早上 8 点喝水”“晚上 8 点提醒我喝水”写 `reminders` 表。
   抽取失败或没匹配到时静默跳过，绝不报错、绝不阻塞聊天。
-- **待办和提醒是每租户自己的表。** `todos`（id, text, status pending/done,
-  created_at）、`reminders`（id, text, due_at, repeat once/daily, status
-  pending/due/notified, created_at），都在各租户自己的 SQLite 库里，工具
-  `add_todo` / `list_todos` / `complete_todo` / `add_reminder` /
-  `update_reminder` / `list_reminders` 全部只读写本租户。工具成功返回里含
-  写进去的内容和时间，供模型回显和核对。
+- **待办和提醒是每租户工作区里的文件。** `memory/todos.md`（每行
+  `- [ ] #<id> <内容>`，完成变 `- [x] …`）、`memory/reminders.md`（每行
+  `- [ ] #<id> [pending] <YYYY-MM-DD HH:MM> <once|daily> <内容>`，到点变
+  `[due]`，已当面提醒变 `- [x] … [notified] …`），`memory/facts.md`（每行
+  `- key: value`），都在各租户自己的工作区里，只用 5 个原语读写本租户的
+  文件。原语成功返回里含写进去的内容和时间，供模型回显和核对。
 - **时间解析（`memory.parse_reminder_time`，时区 `REMINDER_TZ`，默认
   Asia/Shanghai）。** 早上/上午 8 点→08:00，晚上/下午 8 点→20:00，
   “明天早上 8 点”算次日，“每天早上 8 点”→每天重复；分钟都认：
@@ -212,10 +221,10 @@ START → recall_memory → llm → tools → llm → save_memory → END
   三刻→:45。解析、设提醒工具、自动抽取三处走同一份解析逻辑。
   顺延只有一种情况：用户说的那个时间在今天已经过去了，才顺延到明天，
   回显里会说清楚“今天的 X 点已过，设到明天 X 点”；时间还没过就设今天。
-- **歧义时间不落盘。** 裸“8点”没说上下午时，`add_reminder` 和自动抽取
-  都不写表，只返回/触发一次追问“早上还是晚上”，问到答案立刻按完整时间设。
-- **改提醒直接改，不反复确认。** `update_reminder` 按 id 或按内容匹配最近
-  一条改时间；改完必须把工具返回的时间跟用户要的时间核对一遍，对不上换
+- **歧义时间不落盘。** 裸“8点”没说上下午时，reminder 技能和自动抽取
+  都不写文件，只返回/触发一次追问“早上还是晚上”，问到答案立刻按完整时间设。
+- **改提醒直接改，不反复确认。** reminder 技能按 id 匹配最近
+  一条改时间；改完必须把文件里读回来的时间跟用户要的时间核对一遍，对不上换
   一种写法再试一次，两次都对不上才如实说没改成功，绝不编“系统只认整点”
   这类解释。
 - **到点提醒 = 下次聊天时当面提醒，只出现一次。** agent 容器启动时起一个
@@ -225,9 +234,9 @@ START → recall_memory → llm → tools → llm → save_memory → END
   后标记已送达，同时把提醒行从 due 翻成 notified——不翻的话，提醒行会
   一直留在提醒列表里，模型每轮都再说一遍（2026-11-26 实测到的 Bug 4）。
 - **接地确认。** 系统提示里写死了硬规则：用户说记住/保存/提醒我/待办，
-  必须调相应工具，只有工具返回成功后才能说“已记下/已设好”并回显内容和时间；
-  没调工具不许认。被问“你记到哪里了”时，必须先调 `list_facts` /
-  `list_todos` / `list_reminders` 查，照实列出来；只有三张表真的都空，
+  必须按相应技能的步骤做，只有原语返回成功后才能说“已记下/已设好”并回显内容和时间；
+  没调工具不许认。被问“你记到哪里了”时，必须先读 `memory/facts.md` /
+  `memory/todos.md` / `memory/reminders.md` 查，照实列出来；只有三个文件真的都空，
   才能说“记忆还是空的”。系统提示和工具文档里的例子都明确标注为格式示例，
   不是用户说过的话。
 

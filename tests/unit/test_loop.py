@@ -32,14 +32,14 @@ class TestDecideNext(unittest.TestCase):
 
     def test_tool_calls_under_limit_goes_to_tools(self):
         state = {"messages": [_model_reply(
-            "", [{"name": "list_todos", "args": {}, "id": "c1"}])],
+            "", [{"name": "read", "args": {}, "id": "c1"}])],
             "steps": 1}
         self.assertEqual(decide_next(state, AgentLoopConfig(
             max_tool_rounds=3)), "tools")
 
     def test_tool_calls_at_limit_goes_to_final_llm(self):
         state = {"messages": [_model_reply(
-            "", [{"name": "list_todos", "args": {}, "id": "c1"}])],
+            "", [{"name": "read", "args": {}, "id": "c1"}])],
             "steps": 3}
         self.assertEqual(decide_next(state, AgentLoopConfig(
             max_tool_rounds=3)), "final_llm")
@@ -53,10 +53,10 @@ class TestAgentLoop(unittest.TestCase):
 
         def model_fn(messages):
             if len([m for m in messages if m.get("role") == "tool"]) == 0:
-                return _model_reply("", [{"name": "list_todos", "args": {},
+                return _model_reply("", [{"name": "read", "args": {},
                                           "id": "c1"}])
             if len([m for m in messages if m.get("role") == "tool"]) == 1:
-                return _model_reply("", [{"name": "list_reminders",
+                return _model_reply("", [{"name": "fetch",
                                           "args": {}, "id": "c2"}])
             return _model_reply("都查到了")
 
@@ -68,7 +68,7 @@ class TestAgentLoop(unittest.TestCase):
                          model_fn=model_fn, tool_fn=tool_fn)
         result = loop.run([{"role": "user", "content": "查一下"}])
         self.assertEqual(result["stopped"], "done")
-        self.assertEqual(calls, ["list_todos", "list_reminders"])
+        self.assertEqual(calls, ["read", "fetch"])
         self.assertEqual(result["reply"], "都查到了")
 
     def test_max_rounds_forces_finish(self):
@@ -76,7 +76,7 @@ class TestAgentLoop(unittest.TestCase):
         executed = []
 
         def model_fn(messages):
-            return _model_reply("", [{"name": "list_todos", "args": {},
+            return _model_reply("", [{"name": "read", "args": {},
                                       "id": "c1"}])
 
         def tool_fn(name, args):
@@ -108,7 +108,7 @@ class TestAgentLoop(unittest.TestCase):
         seen = []
 
         def model_fn(messages):
-            return _model_reply("", [{"name": "list_todos", "args": {},
+            return _model_reply("", [{"name": "read", "args": {},
                                       "id": "c1"}]) \
                 if not any(m.get("role") == "tool" for m in messages) \
                 else _model_reply("好了")
@@ -125,8 +125,8 @@ class TestAgentLoop(unittest.TestCase):
                          tool_fn=lambda n, a: "结果")
         result = loop.run([{"role": "user", "content": "查"}])
         self.assertEqual(result["stopped"], "done")
-        for mark in ("before_llm", "after_llm", "before:list_todos",
-                     "after:list_todos", "stop:done"):
+        for mark in ("before_llm", "after_llm", "before:read",
+                     "after:read", "stop:done"):
             self.assertIn(mark, seen)
 
     def test_before_tool_call_can_intercept(self):
@@ -137,7 +137,7 @@ class TestAgentLoop(unittest.TestCase):
         loop = AgentLoop(
             AgentLoopConfig(), hooks=hooks,
             model_fn=lambda m: _model_reply(
-                "", [{"name": "run_command", "args": {"command": "ls"},
+                "", [{"name": "exec", "args": {"command": "ls"},
                       "id": "c1"}])
             if not any(x.get("role") == "tool" for x in m)
             else _model_reply("收到"),
@@ -170,7 +170,8 @@ class TestLoopConfig(unittest.TestCase):
 
     def test_defaults_match_old_graph(self):
         cfg = AgentLoopConfig()
-        self.assertEqual(cfg.max_tool_rounds, 3)
+        # P7：默认工具轮数 3 → 5（loop/config.py），递归上限仍是 30。
+        self.assertEqual(cfg.max_tool_rounds, 5)
         self.assertEqual(cfg.recursion_limit, 30)
 
     def test_from_env_reads_max_tool_rounds(self):
@@ -223,44 +224,47 @@ class TestPermissions(unittest.TestCase):
     def test_write_inside_workspace_executes(self):
         # 2026-11-27 修正：工作区内的写文件放行（P3 初版一律 ask 是回归，
         # 做网页功能因此不可用）；越出工作区才走 ask。
+        # P7：工具名 write_file → write。
         out = executor_mod.execute_tool(
-            "demo", "write_file",
+            "demo", "write",
             {"path": "x.txt", "content": "hi"},
             lambda args: "已写入")
         self.assertEqual(out, "已写入")
 
     def test_ask_logs_audit_and_refuses(self):
         out = executor_mod.execute_tool(
-            "demo", "write_file",
+            "demo", "write",
             {"path": "../x.txt", "content": "hi"},
             lambda args: "不该写进去")
         self.assertIn("需要确认", out)
         entries = [e for e in perm_mod.audit_log()
-                   if e["tool"] == "write_file"]
+                   if e["tool"] == "write"]
         self.assertEqual(len(entries), 1)
         self.assertEqual(entries[0]["decision"], "ask_denied")
         self.assertEqual(entries[0]["tenant"], "demo")
 
-    def test_run_command_allowed_in_sandbox(self):
-        # 2026-11-27 修正：run_command 在沙箱内跑，破坏半径与写文件
+    def test_exec_allowed_in_sandbox(self):
+        # 2026-11-27 修正：exec 在沙箱内跑，破坏半径与写文件
         # 相同，放行；P3 初版的 ask 拒绝是同一回归的一部分。
+        # P7：工具名 run_command → exec。
         out = executor_mod.execute_tool(
-            "demo", "run_command", {"command": "ls"},
+            "demo", "exec", {"command": "ls"},
             lambda args: "文件列表")
         self.assertEqual(out, "文件列表")
 
     def test_allow_read_tool_executes(self):
+        # P7：旧的 list_todos 已撤下，allow 的代表改成原语 read。
         out = executor_mod.execute_tool(
-            "demo", "list_todos", {},
-            lambda args: "待办清单还是空的")
-        self.assertEqual(out, "待办清单还是空的")
+            "demo", "read", {"path": "x.txt"},
+            lambda args: "文件内容")
+        self.assertEqual(out, "文件内容")
         self.assertEqual(
             perm_mod.audit_log()[-1]["decision"], "allow")
 
     def test_missing_required_param_rejected(self):
         out = executor_mod.execute_tool(
-            "demo", "add_todo", {},
-            lambda args: "不该跑", required_params=("text",))
+            "demo", "read", {},
+            lambda args: "不该跑", required_params=("path",))
         self.assertIn("参数缺失", out)
 
 

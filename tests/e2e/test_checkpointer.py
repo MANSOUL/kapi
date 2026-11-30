@@ -1,16 +1,21 @@
 """P4 checkpointer（e2e，走 ChatService 整条图，假模型替掉 ChatDeepSeek）。
 
 验收：同一会话连续两轮对话，第二轮能引用第一轮的工具结果。
-假模型（_CheckpointLLM）只认本文件两个场景：第一轮调 remember_fact
-记“彩虹密码 = 1234”，第二轮问“彩虹密码是多少？”时，它只在收到的
-消息里找到上一轮的 ToolMessage（工具结果）才答得出 1234——系统提示
-里的历史摘要不算：它不读系统提示，只认消息列表里的 ToolMessage。
-所以第二轮答出 1234，就证明图内多轮消息真的靠 checkpointer
-带过来了，而不是靠拼进提示词的历史。
+假模型（_CheckpointLLM）只认本文件两个场景：第一轮按 memory 技能
+的步骤调原语记“彩虹密码 = 1234”（先 read 读 memory/facts.md，
+再 write 写回），第二轮问“彩虹密码是多少？”时，它只在收到的
+消息列表里上一轮 AIMessage 的工具调用参数里找到 1234 才答得出——
+系统提示里的历史摘要/事实不算：它不读系统提示，只认消息列表里的
+工具调用。所以第二轮答出 1234，就证明图内多轮消息真的靠
+checkpointer 带过来了，而不是靠拼进提示词的历史。
+
+P7：旧 remember_fact 工具已撤下，假模型改走 read/write 原语；
+断言目标不变。
 
 隔离对照：换一个会话 id 问同样的问题，假模型收不到上一轮的
-ToolMessage，必须答“不知道”——thread_id 按会话隔离。
+工具调用，必须答“不知道”——thread_id 按会话隔离。
 """
+import json
 import sqlite3
 import unittest
 from unittest import mock
@@ -22,6 +27,8 @@ import model.client as client_mod
 from agent.tenant import checkpoint_db_path
 from app.chat_service import ChatService
 from session.session import SessionManager
+
+FACTS_HEADER = "# Kapi 记忆（每行一条：- key: value）"
 
 
 class _CheckpointLLM:
@@ -35,25 +42,46 @@ class _CheckpointLLM:
 
     def invoke(self, messages):
         tool_msgs = [m for m in messages if isinstance(m, ToolMessage)]
+        prior_calls = []
         last_human = ""
         for m in messages:
             if isinstance(m, HumanMessage):
                 last_human = m.content if isinstance(m.content, str) else ""
+            elif isinstance(m, AIMessage):
+                prior_calls.extend(m.tool_calls or [])
         if "彩虹密码是多少" in last_human:
-            # 只认消息列表里的上一轮工具结果，不读系统提示里的历史。
-            for tm in tool_msgs:
-                if "1234" in (tm.content or ""):
+            # 只认消息列表里的上一轮工具调用参数，不读系统提示里的事实。
+            for tc in prior_calls:
+                if "1234" in json.dumps(tc.get("args", {}),
+                                        ensure_ascii=False):
                     return AIMessage(
                         content="彩虹密码是 1234（上一轮工具刚记下的）")
             return AIMessage(content="我不知道彩虹密码。")
+        if "记住彩虹密码是 1234" in last_human:
+            names = [c.get("name", "") for c in prior_calls]
+            if "write" in names:
+                return AIMessage(content="记住了，彩虹密码是 1234")
+            if "read" in names:
+                content = tool_msgs[-1].content if tool_msgs else ""
+                if not content or content == "文件不存在":
+                    new_content = f"{FACTS_HEADER}\n- 彩虹密码: 1234\n"
+                elif "彩虹密码" in content:
+                    new_content = content
+                else:
+                    new_content = (content.rstrip("\n")
+                                   + "\n- 彩虹密码: 1234\n")
+                return AIMessage(content="", tool_calls=[{
+                    "name": "write",
+                    "args": {"path": "memory/facts.md",
+                             "content": new_content},
+                    "id": "call-2", "type": "tool_call"}])
+            return AIMessage(content="", tool_calls=[{
+                "name": "read",
+                "args": {"path": "memory/facts.md"},
+                "id": "call-1", "type": "tool_call"}])
         if tool_msgs:
             # 工具执行完：回显工具结果，不编新内容。
             return AIMessage(content=f"好的，{tool_msgs[-1].content}")
-        if "记住彩虹密码是 1234" in last_human:
-            return AIMessage(content="", tool_calls=[{
-                "name": "remember_fact",
-                "args": {"key": "彩虹密码", "value": "1234"},
-                "id": "call-1", "type": "tool_call"}])
         return AIMessage(content="好的。")
 
 
@@ -106,7 +134,7 @@ class TestCheckpointerMultiTurn(_CheckpointCase):
         other = self.service.sessions.create_session("demo")
         reply = self.service.chat(
             "demo", "彩虹密码是多少？", other["id"])
-        # 新会话的 thread 里没有上一轮的 ToolMessage，必须答不知道。
+        # 新会话的 thread 里没有上一轮的工具调用，必须答不知道。
         self.assertIn("不知道", reply["reply"])
         self.assertNotIn("1234", reply["reply"])
 

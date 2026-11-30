@@ -30,6 +30,8 @@ COPY loop/ ./loop/
 COPY session/ ./session/
 COPY security/ ./security/
 COPY infra/ ./infra/
+# P7 技能层：SKILL.md + loader，供上下文组装按需加载。
+COPY skills/ ./skills/
 # 让 `python3 agent/app.py` 脚本模式也能 import 顶层包（否则 sys.path
 # 只有 agent/ 目录，`import domain` 会失败）。
 ENV PYTHONPATH=/app

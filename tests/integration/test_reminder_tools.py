@@ -1,17 +1,20 @@
-"""提醒/待办工具 + 调度 + Bug 4 只出现一次（integration，真工具 + 临时库）。
+"""提醒/待办服务 + 调度 + Bug 4 只出现一次（integration，真服务 + 临时目录）。
 
-用例来源：VERIFY.md 修复一节（工具 8 项 + Bug 4 8 项 + 顺延/核对里
-update_reminder 作废旧通知、list_reminders 中文状态、add_reminder 回显含
-今天/明天 3 项）+ 旧套件（工具与隔离 7 项 + 调度与送达 6 项 + 调度器线程 1 项）。
-工具层调用 parse_reminder_time 用的是真实当前时间，所以凡是涉及时
-间的断言，都以同一份 parse_reminder_time 在断言时刻算出的期望为准，
-不硬编码日期（VERIFY.md 修复一节也注明测试曾因此修过断言）。
+P7 重写：16 个业务工具已撤下，改走 app/ReminderService、
+app/TodoService 和 store/file_state（工作区 memory/ 文件）。
+服务返回字符串与原来工具的一字不差，断言可保留；落盘断言改读
+文件状态（tests/helpers.py 的 reminder_rows / todos_rows）。
+
+pending_notifications 表不再写（P7：due 状态直接长在提醒行上）：
+原来断言该表的 5 个测试改成等价覆盖，见各测试的注释——
+due 提醒经 assemble_context 只出现一次、送达后翻 notified 不再出现、
+改提醒后旧时间不再冒出来；不再有任何测试读该表。
 """
 import unittest
 from datetime import datetime, timedelta, timezone
 from unittest import mock
 
-from tests.helpers import fresh_tenant_data, reminder_rows
+from tests.helpers import fresh_tenant_data, reminder_rows, todos_rows
 from agent.graph import _system_prompt
 from agent.memory import (
     check_due_reminders,
@@ -19,48 +22,42 @@ from agent.memory import (
     mark_notifications_delivered,
     parse_reminder_time,
 )
-from agent.tenant import tenant_db
-from agent.tools import make_tools
+from app.reminder_service import ReminderService
+from app.todo_service import TodoService
+from store import file_state
 
 TZ8 = timezone(timedelta(hours=8))
 DUE_1900 = "2026-11-26T19:00:00+08:00"
 DUE_NOW = datetime(2026, 11, 26, 19, 5, tzinfo=TZ8)  # 19:00 刚过 5 分钟
 
 
-def _tools(tenant):
-    return {t.name: t for t in make_tools(tenant)}
-
-
 def _insert_reminder(tenant, text, due_at, repeat="once"):
-    with tenant_db(tenant) as conn:
-        conn.execute(
-            "INSERT INTO reminders (text, due_at, repeat, status, created_at)"
-            " VALUES (?, ?, ?, 'pending', ?)",
-            (text, due_at, repeat, "2026-11-26T10:00:00+00:00"))
-
-
-def _notifications(tenant):
-    with tenant_db(tenant) as conn:
-        return conn.execute(
-            "SELECT id, text, due_at, delivered FROM pending_notifications"
-            " WHERE tenant = ? ORDER BY id", (tenant,)).fetchall()
+    """往文件状态里插一条提醒（等价于旧版往 SQLite 插行）。"""
+    file_state.add_reminder(
+        tenant, text, {"due_at": due_at, "repeat": repeat})
 
 
 class _ToolsCase(unittest.TestCase):
     def setUp(self):
         self._ctx = fresh_tenant_data()
         self._ctx.__enter__()
+        self.reminders = ReminderService()
+        self.todos = TodoService()
 
     def tearDown(self):
         self._ctx.__exit__(None, None, None)
 
 
 class TestAddUpdateReminder(_ToolsCase):
-    """修复一节：工具 8 项 + 3 项修复改动里写明的附加行为。"""
+    """修复一节：服务 8 项 + 3 项修复改动里写明的附加行为。
+
+    原来调 add_reminder / update_reminder / list_reminders 工具，
+    现在调 ReminderService 的同名方法（返回字符串一字不差）。
+    """
 
     def test_add_reminder_evening_720(self):
-        out = _tools("demo")["add_reminder"].invoke(
-            {"text": "喝水", "time_text": "晚上7点20分"})
+        out = self.reminders.set_reminder(
+            "demo", "喝水", "晚上7点20分")
         self.assertIn("19:20", out)
         rows = reminder_rows("demo")
         self.assertEqual(len(rows), 1)
@@ -69,22 +66,19 @@ class TestAddUpdateReminder(_ToolsCase):
         self.assertEqual(rows[0][2], expect["due_at"])
 
     def test_add_reminder_bare_8_asks_and_not_saved(self):
-        out = _tools("demo")["add_reminder"].invoke(
-            {"text": "开会", "time_text": "8点"})
+        out = self.reminders.set_reminder("demo", "开会", "8点")
         self.assertIn("早上还是晚上", out)
         self.assertEqual(reminder_rows("demo"), [])
 
     def test_list_reminders_has_no_ambiguous_row(self):
-        _tools("demo")["add_reminder"].invoke(
-            {"text": "开会", "time_text": "8点"})
-        out = _tools("demo")["list_reminders"].invoke({})
+        self.reminders.set_reminder("demo", "开会", "8点")
+        out = self.reminders.list_reminders("demo")
         self.assertEqual(out, "提醒还是空的")
 
     def test_update_reminder_by_text(self):
-        _tools("demo")["add_reminder"].invoke(
-            {"text": "喝水", "time_text": "晚上7点"})
-        out = _tools("demo")["update_reminder"].invoke(
-            {"text": "喝水", "new_time_text": "晚上7点20分"})
+        self.reminders.set_reminder("demo", "喝水", "晚上7点")
+        out = self.reminders.update_reminder(
+            "demo", text="喝水", new_time_text="晚上7点20分")
         self.assertIn("19:20", out)
         rows = [r for r in reminder_rows("demo") if r[1] == "喝水"]
         self.assertEqual(len(rows), 1)  # 是改，不是新设一条
@@ -92,103 +86,108 @@ class TestAddUpdateReminder(_ToolsCase):
         self.assertEqual(rows[0][2], expect["due_at"])
 
     def test_update_reminder_by_id(self):
-        _tools("demo")["add_reminder"].invoke(
-            {"text": "喝水", "time_text": "晚上7点"})
+        self.reminders.set_reminder("demo", "喝水", "晚上7点")
         rid = reminder_rows("demo")[0][0]
-        out = _tools("demo")["update_reminder"].invoke(
-            {"reminder_id": rid, "new_time_text": "晚上8点"})
+        out = self.reminders.update_reminder(
+            "demo", reminder_id=rid, new_time_text="晚上8点")
         self.assertIn("20:00", out)
         expect = parse_reminder_time("晚上8点")
         self.assertEqual(reminder_rows("demo")[0][2], expect["due_at"])
 
     def test_update_reminder_ambiguous_keeps_row(self):
-        _tools("demo")["add_reminder"].invoke(
-            {"text": "喝水", "time_text": "晚上7点"})
+        self.reminders.set_reminder("demo", "喝水", "晚上7点")
         before = reminder_rows("demo")[0][2]
-        out = _tools("demo")["update_reminder"].invoke(
-            {"text": "喝水", "new_time_text": "8点"})
+        out = self.reminders.update_reminder(
+            "demo", text="喝水", new_time_text="8点")
         self.assertIn("早上还是晚上", out)
         self.assertEqual(reminder_rows("demo")[0][2], before)
 
     def test_update_reminder_missing_is_not_error(self):
-        out = _tools("demo")["update_reminder"].invoke(
-            {"text": "不存在的提醒xyz", "new_time_text": "晚上8点"})
+        out = self.reminders.update_reminder(
+            "demo", text="不存在的提醒xyz", new_time_text="晚上8点")
         self.assertIn("没有找到", out)
 
-    def test_tool_count_is_16(self):
-        self.assertEqual(len(make_tools("demo")), 16)
+    def test_tool_count_is_5_primitives(self):
+        # P7：16 个业务工具撤下，只剩 5 个原语，名字恰好是这 5 个。
+        # 原 test_tool_count_is_16 的等价断言：工具数仍被锁死，
+        # 只是从 16 改成 5，且名字换成原语。
+        from agent.tools import make_tools
+        tools = make_tools("demo")
+        self.assertEqual(len(tools), 5)
+        self.assertEqual({t.name for t in tools},
+                         {"read", "write", "edit", "exec", "fetch"})
 
     def test_update_invalidates_old_notification(self):
-        # Bug 2 修复改动：改时间后，旧时间产生的未送达通知作废。
+        # Bug 2 修复改动：改时间后，旧时间产生的未送达提醒作废。
+        # P7 等价覆盖（pending_notifications 表不再写）：改时间把旧 due
+        # 行翻回 pending，旧时间不再经 assemble_context 冒出来。
         _insert_reminder("demo", "喝水", DUE_1900)
         check_due_reminders("demo", now=DUE_NOW)
-        self.assertEqual(len(_notifications("demo")), 1)
-        self.assertEqual(_notifications("demo")[0][3], 0)
-        _tools("demo")["update_reminder"].invoke(
-            {"text": "喝水", "new_time_text": "晚上9点"})
-        self.assertEqual(_notifications("demo")[0][3], 1)
+        self.assertEqual(len(load_context("demo")["due_notifications"]), 1)
+        self.reminders.update_reminder(
+            "demo", text="喝水", new_time_text="晚上9点")
+        self.assertEqual(load_context("demo")["due_notifications"], [])
+        rows = reminder_rows("demo")
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0][4], "pending")
+        expect = parse_reminder_time("晚上9点")
+        self.assertEqual(rows[0][2], expect["due_at"])
 
     def test_list_reminders_chinese_status(self):
         # 修复改动：list_reminders 状态显示中文（待提醒/已到点/已提醒）。
-        _tools("demo")["add_reminder"].invoke(
-            {"text": "喝水", "time_text": "晚上8点"})
+        self.reminders.set_reminder("demo", "喝水", "晚上8点")
         _insert_reminder("demo", "开会", DUE_1900)
         check_due_reminders("demo", now=DUE_NOW)
         nid = load_context("demo")["due_notifications"][0]["id"]
         mark_notifications_delivered("demo", [nid])
-        out = _tools("demo")["list_reminders"].invoke({})
+        out = self.reminders.list_reminders("demo")
         self.assertIn("待提醒", out)
         self.assertIn("已提醒", out)
 
     def test_add_reminder_reply_has_day_label(self):
-        # 修复改动：add_reminder 返回含今天/明天（Bug 3 的回显依据）。
+        # 修复改动：set_reminder 返回含今天/明天（Bug 3 的回显依据）。
         from agent.memory import due_day_label
-        out = _tools("demo")["add_reminder"].invoke(
-            {"text": "喝水", "time_text": "晚上7点20分"})
+        out = self.reminders.set_reminder(
+            "demo", "喝水", "晚上7点20分")
         expect = parse_reminder_time("晚上7点20分")
         self.assertIn(due_day_label(expect["due_at"]), out)
 
 
 class TestTodoToolsLegacy(_ToolsCase):
-    """旧套件：工具与隔离 7 项。"""
+    """旧套件：工具与隔离 7 项（现走 TodoService / ReminderService）。"""
 
     def test_add_todo_returns_content(self):
-        out = _tools("demo")["add_todo"].invoke({"text": "买牛奶"})
+        out = self.todos.add_todo("demo", "买牛奶")
         self.assertIn("买牛奶", out)
 
     def test_list_todos(self):
-        _tools("demo")["add_todo"].invoke({"text": "买牛奶"})
-        self.assertIn("买牛奶", _tools("demo")["list_todos"].invoke({}))
+        self.todos.add_todo("demo", "买牛奶")
+        self.assertIn("买牛奶", self.todos.list_todos("demo"))
 
     def test_todos_isolated_between_tenants(self):
-        _tools("tenant-a")["add_todo"].invoke({"text": "买牛奶"})
-        self.assertEqual(_tools("tenant-b")["list_todos"].invoke({}),
+        self.todos.add_todo("tenant-a", "买牛奶")
+        self.assertEqual(self.todos.list_todos("tenant-b"),
                          "待办清单还是空的")
 
     def test_complete_todo_success(self):
-        _tools("demo")["add_todo"].invoke({"text": "买牛奶"})
-        with tenant_db("demo") as conn:
-            tid = conn.execute(
-                "SELECT id FROM todos WHERE text = '买牛奶'").fetchone()[0]
-        out = _tools("demo")["complete_todo"].invoke({"todo_id": tid})
+        self.todos.add_todo("demo", "买牛奶")
+        tid = todos_rows("demo")[0][0]
+        out = self.todos.complete_todo("demo", tid)
         self.assertIn("已完成", out)
-        self.assertIn("已完成", _tools("demo")["list_todos"].invoke({}))
+        self.assertIn("已完成", self.todos.list_todos("demo"))
 
     def test_complete_todo_missing_no_error(self):
-        out = _tools("demo")["complete_todo"].invoke({"todo_id": 9999})
+        out = self.todos.complete_todo("demo", 9999)
         self.assertIn("没有找到", out)
 
     def test_add_reminder_morning_8(self):
-        out = _tools("demo")["add_reminder"].invoke(
-            {"text": "喝水", "time_text": "早上8点"})
+        out = self.reminders.set_reminder("demo", "喝水", "早上8点")
         self.assertIn("08:00", out)
 
     def test_list_reminders_lists_rows(self):
-        _tools("demo")["add_reminder"].invoke(
-            {"text": "喝水", "time_text": "晚上8点"})
-        _tools("demo")["add_reminder"].invoke(
-            {"text": "开会", "time_text": "早上9点"})
-        out = _tools("demo")["list_reminders"].invoke({})
+        self.reminders.set_reminder("demo", "喝水", "晚上8点")
+        self.reminders.set_reminder("demo", "开会", "早上9点")
+        out = self.reminders.list_reminders("demo")
         self.assertIn("喝水", out)
         self.assertIn("开会", out)
 
@@ -201,13 +200,18 @@ class TestSchedulingDelivery(_ToolsCase):
         self.assertEqual(check_due_reminders("demo", now=DUE_NOW), ["喝水"])
         self.assertEqual(reminder_rows("demo")[0][4], "due")
 
-    def test_due_writes_pending_notification(self):
+    def test_due_appears_once_in_context(self):
+        # 原 test_due_writes_pending_notification 的等价覆盖
+        # （pending_notifications 表不再写）：到点提醒经
+        # assemble_context 只出现一次——重复扫描也不多出一条。
         _insert_reminder("demo", "喝水", DUE_1900)
         check_due_reminders("demo", now=DUE_NOW)
-        notes = _notifications("demo")
+        check_due_reminders("demo", now=DUE_NOW)
+        notes = load_context("demo")["due_notifications"]
         self.assertEqual(len(notes), 1)
-        self.assertEqual((notes[0][1], notes[0][2], notes[0][3]),
-                         ("喝水", DUE_1900, 0))
+        self.assertEqual((notes[0]["text"], notes[0]["due_at"]),
+                         ("喝水", DUE_1900))
+        self.assertEqual(len(reminder_rows("demo")), 1)
 
     def test_due_appears_first_in_system_prompt(self):
         _insert_reminder("demo", "喝水", DUE_1900)
@@ -229,10 +233,14 @@ class TestSchedulingDelivery(_ToolsCase):
         self.assertEqual(load_context("demo")["due_notifications"], [])
 
     def test_repeat_scheduling_no_duplicate_notification(self):
+        # 原断言 pending_notifications 只有 1 行的等价覆盖
+        # （该表不再写）：重复扫描不产生第二条待送达、不多出一行。
         _insert_reminder("demo", "喝水", DUE_1900)
         check_due_reminders("demo", now=DUE_NOW)
         check_due_reminders("demo", now=DUE_NOW)
-        self.assertEqual(len(_notifications("demo")), 1)
+        self.assertEqual(len(load_context("demo")["due_notifications"]), 1)
+        self.assertEqual(len(reminder_rows("demo")), 1)
+        self.assertEqual(reminder_rows("demo")[0][4], "due")
 
     def test_daily_spawns_next_day(self):
         _insert_reminder("demo", "喝水", DUE_1900, repeat="daily")
@@ -290,16 +298,20 @@ class TestBug4OnlyOnce(_ToolsCase):
         self._setup_due()
         nid = load_context("demo")["due_notifications"][0]["id"]
         mark_notifications_delivered("demo", [nid])
-        out = _tools("demo")["list_reminders"].invoke({})
+        out = self.reminders.list_reminders("demo")
         self.assertIn("已提醒", out)
         self.assertIn("喝水", out)
 
     def test_8_repeat_check_no_new_notification_third_round_empty(self):
+        # 原断言 pending_notifications 仍为 1 行的等价覆盖
+        # （该表不再写）：送达后行已是 notified，再扫描不翻回 due、
+        # 不新增任何行，下一轮上下文里也不再出现。
         self._setup_due()
         nid = load_context("demo")["due_notifications"][0]["id"]
         mark_notifications_delivered("demo", [nid])
-        check_due_reminders("demo", now=DUE_NOW)
-        self.assertEqual(len(_notifications("demo")), 1)
+        self.assertEqual(check_due_reminders("demo", now=DUE_NOW), [])
+        self.assertEqual(len(reminder_rows("demo")), 1)
+        self.assertEqual(reminder_rows("demo")[0][4], "notified")
         self.assertEqual(load_context("demo")["due_notifications"], [])
 
 
@@ -312,6 +324,7 @@ class TestSchedulerThread(unittest.TestCase):
     demo，别的测试的临时目录里万一有到点提醒会被它翻掉），并且用包默认
     的临时 DATA_DIR，不用 fresh_tenant_data（线程在测试返回后还在跑，
     临时目录删掉后它再扫会把目录重建出来）。
+    P7：到点不再写 pending_notifications 行，改断言文件行翻成 due。
     """
 
     def test_scheduler_thread_picks_up_due(self):
@@ -324,10 +337,11 @@ class TestSchedulerThread(unittest.TestCase):
         deadline = datetime.now() + timedelta(seconds=10)
         found = []
         while datetime.now() < deadline:
-            found = _notifications("sched-tenant")
+            found = [r for r in reminder_rows("sched-tenant")
+                     if r[4] == "due"]
             if found:
                 break
             import time as _time
             _time.sleep(0.2)
         self.assertEqual(len(found), 1)
-        self.assertEqual((found[0][1], found[0][3]), ("喝水", 0))
+        self.assertEqual(found[0][1], "喝水")

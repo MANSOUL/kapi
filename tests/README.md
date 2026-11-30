@@ -28,22 +28,48 @@ cd ~/workspace/multi-tenant-agent
   `TENANT_ID=demo`、测试密钥、假 `LLM_API_KEY`、`DATA_DIR` 强制指向
   临时目录。
 
-## 覆盖（共 212 项，全过）
+## 覆盖（共 384 项，全过）
 
 | 文件 | 项数 | 覆盖 |
 |---|---|---|
-| `unit/test_reminder_parsing.py` | 33 | 新解析 11 + 新抽取 6 + 旧解析 10 + 旧抽取 6 |
-| `unit/test_reminder_rules.py` | 10 | 顺延/核对 6 + 例子/记忆 3 + TOOLS_DOC 含 update_reminder 1 |
+| `unit/test_reminder_parsing.py` | 33 | 新解析 11 + 新抽取 6 + 旧解析 10 + 旧抽取 6（抽取断言改读文件） |
+| `unit/test_reminder_rules.py` | 11 | 顺延/核对 6（规则断言搬进 reminder 技能文件）+ 例子/记忆 3 + TOOLS_DOC 5 原语与技能摘要 1 + grounding 1 |
 | `unit/test_event_log.py` | 5 | P0 事件日志：截断归档不删行、二次加载不重复归档、摘要路径、返回结构、归档行可查 |
-| `unit/test_loop.py` | 23 | P3：路由 3 + 循环驱动 6 + 配置 2 + run_graph 2 + 权限 5 + 防线 4 + 密钥隔离 1 |
-| `integration/test_reminder_tools.py` | 33 | 工具 8 + 附加 3 + Bug 4 8 + 旧工具 7 + 旧调度 6 + 调度器线程 1 |
-| `integration/test_reminder_dedup.py` | 6 | P3 bug 2 去重：重复设/±5 分钟内/10 分钟外/不同内容/不同租户/抽取路径 |
+| `unit/test_loop.py` | 24 | P3：路由 3 + 循环驱动 6 + 配置 2（默认 max_tool_rounds 改为 5）+ run_graph 2 + 权限 6（原语名）+ 防线 4 + 密钥隔离 1 |
+| `unit/test_permissions.py` | 11 | P7 原语权限：write/edit 工作区内外 7 + exec 沙箱 1 + 未知工具 deny 1 + 旧工具名 deny 1 + read/fetch/exec allow 1 |
+| `unit/test_primitives.py` | 16 | P7 新增：read 翻页/缺失 2 + write 覆盖 1 + edit 成功/0 命中/多命中/缺失 4 + exec 真 shell 4 + fetch 假 urlopen/超时/拒绝 5 |
+| `unit/test_skills.py` | 16 | P7 新增：load_skill 3 + match_skills 6 + 摘要/全文块 3 + build_system_prompt 按需注入 4 |
+| `unit/test_file_state.py` | 18 | P7 新增：facts 文件 4 + todos 文件 4 + reminders 文件 6 + 迁移幂等/保留备份/跳过已有文件 3 + 手写重复行纠正 1 |
+| `unit/test_audit.py` | 5 | P7 新增：工具调用落盘 1 + 拒绝落盘 1 + ask 拒绝落盘 1 + 内存与落盘一致 1 + 空租户不落盘 1 |
+| `unit/test_dedupe.py` | 5 | 去重：build_system_prompt 2 + messages_cover_history 1 + e2e 两轮 2（假模型改走 read/write 原语） |
+| `unit/test_frontend.py` | 9 | 前端页面与协议 |
+| `unit/test_postgres_wiring.py` | 10 | Postgres 接线 |
+| `unit/test_streaming.py` | 14 | 流式事件 |
+| `unit/test_usage.py` | 13 | 用量与计价 |
+| `integration/test_reminder_tools.py` | 33 | 服务 8 + 附加 3 + Bug 4 8 + 旧服务 7 + 旧调度 6 + 调度器线程 1（工具数断言改为 5 原语；pending_notifications 断言改为等价覆盖） |
+| `integration/test_reminder_dedup.py` | 6 | P3 bug 2 去重：重复设/±5 分钟内/10 分钟外/不同内容/不同租户/抽取路径（改走服务/文件层） |
 | `integration/test_session.py` | 10 | P3 会话：创建/恢复/fork/归档/只读/默认会话/指定会话 + 图复用 3 |
 | `integration/test_metering_turns.py` | 11 | P3 计量 4 + Turn 2 + 用量汇总接线 3 + 注入标注进系统提示 2 |
 | `integration/test_files.py` | 29 | agent /files/ 19 + 网关 10 |
 | `integration/test_transport.py` | 21 | P1 传输层：路由/错误码结构/静态页/事件/健康/指标/网关（见下） |
 | `integration/test_gateway.py` | 23 | P2 网关拆分：auth token 5 + proxy 透传 2 + digest 比对 3 + control 租户操作 10 + 管理 API 3 |
-| `e2e/test_reminder_dialogue.py` | 8 | 原对话 5 步 + P3 bug 1 澄清直接设 2 步 + 无待澄清时走模型 1 步 |
+| `integration/test_browser_isolation.py` | 20 | P4 浏览器隔离（import 改成 fetch_page_impl，其余不动） |
+| `integration/test_postgres_store.py` | 27 | Postgres 仓储 |
+| `integration/test_streaming_server.py` | 4 | 流式服务端 |
+| `e2e/test_reminder_dialogue.py` | 8 | 原对话 5 步 + P3 bug 1 澄清直接设 2 步 + 无待澄清时走模型 1 步（剧本模型改走 read/write 原语） |
+| `e2e/test_checkpointer.py` | 2 | 同会话引用上一轮工具结果 + 换会话隔离（假模型改走 read/write 原语） |
+
+P7（2026-11-30）测试重写，总数 324 → 384（+60）：
+16 个业务工具撤下，只剩 5 个原语（read / write / edit / exec / fetch），
+facts / todos / reminders 从 SQLite 搬到租户工作区 memory/ 文件，
+提醒/待办/记忆/做网页的能力由 skills/ 四个技能文件按需提供，
+pending_notifications 表不再写（due 状态直接长在提醒行上）。
+改动只在 tests/：helpers 的 reminder_rows 改读文件状态并新增
+facts_rows / todos_rows；原语、技能、文件状态、审计各新增一个测试文件
+（16 + 16 + 18 + 5 = 55 项）；权限测试 +4（edit 路径判定与旧工具名
+deny）、规则测试 +1（grounding 断言）；其余文件只换调用层与断言目标，
+项数不变。被删断言的去向见各测试文件的注释与本文件末尾的“P7 废弃断言”
+一节。
 
 P0（2026-11-27）新增 `unit/test_event_log.py` 5 项，总数 110 → 115。
 P1（2026-11-27）新增 `integration/test_transport.py` 21 项，总数 115 → 136：
@@ -139,3 +165,39 @@ from-import 抓到的名字是旧引用，测试换假模型时盐值不变会�
 模型行为，假模型测不出来，对应的规则由 `test_reminder_rules.py`
 的提示词断言覆盖（核对规则、顺延规则、只问一次）。不要为了凑数
 写假通过的断言。
+
+## P7 废弃断言（逐条）
+
+P7 撤掉的东西，测试里对应的断言没有静默删除，去向如下：
+
+1. `test_tool_count_is_16`（工具数是 16）→ 改成
+   `test_tool_count_is_5_primitives`：工具数仍被锁死，只是从 16 改成
+   5，且名字恰好是 read / write / edit / exec / fetch。
+2. 断言 `pending_notifications` 表的 5 个测试 → 该表不再写，等价覆盖：
+   - `test_due_writes_pending_notification` → `test_due_appears_once_in_context`：
+     到点提醒经 assemble_context 只出现一次（重复扫描也不多出一条）。
+   - `test_repeat_scheduling_no_duplicate_notification` → 同名测试改断言
+     上下文待送达只有 1 条、文件里只有 1 行。
+   - `test_8_repeat_check_no_new_notification_third_round_empty` → 同名测试
+     改断言送达后行已是 notified、再扫描不翻回 due、不新增行。
+   - `test_update_invalidates_old_notification` → 同名测试改断言改时间后
+     旧 due 行翻回 pending、旧时间不再经 assemble_context 冒出来。
+   - `test_scheduler_thread_picks_up_due` → 同名测试改断言文件行翻成 due。
+3. `test_tools_doc_lists_update_reminder`（TOOLS_DOC 含 update_reminder）
+   → 废弃，无直接等价物：update_reminder 已撤下，其能力由 reminder
+   技能 + edit 原语提供；等价覆盖是 `test_tools_doc_lists_primitives_and_skills`
+   （TOOLS_DOC 列 5 个原语 + 4 行技能摘要，且明确不含 update_reminder /
+   add_reminder）。
+4. `test_tools_doc_marks_examples`（TOOLS_DOC 含“只是格式示例”）→ 断言
+   对象改成 SYSTEM_PROMPT（`test_system_prompt_marks_examples`）：
+   这句一直在 SYSTEM_PROMPT 里，TOOLS_DOC 里本来就没有。
+5. 顺延/核对规则断言（`test_system_prompt_has_verify_rule` /
+   `test_system_prompt_has_deferral_rule`）→ 断言对象改成
+   skills/reminder/SKILL.md（`test_reminder_skill_has_verify_rule` /
+   `test_reminder_skill_has_deferral_rule`）：规则已搬进技能文件，
+   SYSTEM_PROMPT 里不再有。
+6. 其余旧工具名断言（`add_reminder` / `update_reminder` /
+   `list_reminders` / `add_todo` / `remember_fact` 等工具调用）→
+   全部改走 ReminderService / TodoService / file_state，返回字符串
+   与原来工具的一字不差，断言本身保留；`test_permissions.py` 另加
+   `test_old_tool_names_are_unknown_now`，锁死旧工具名一律 deny。

@@ -1,8 +1,8 @@
 """工具注册表（工具层）：发现、参数 schema、租户开关。
 
 发现：make_tools(tenant) 时把 tools/definitions/*.py 各模块的
-spec(tenant) 聚到一起，一个租户一套工具，工具名和 P3 之前一致
-（共 16 个，见 test_tool_count_is_16）。
+spec(tenant) 聚到一起，一个租户一套工具（P7 起只剩 5 个原语：
+read / write / edit / exec / fetch）。
 参数 schema：每个 spec 的 params 拼成函数签名（__signature__），
 LangChain 的 @tool 按签名派生 args schema；schemas() 直接返回
 各工具的 args schema 供外部查。
@@ -24,10 +24,7 @@ try:
     from .definitions import (
         browser as browser_defs,
         file as file_defs,
-        memory as memory_defs,
-        reminder as reminder_defs,
         sandbox as sandbox_defs,
-        todo as todo_defs,
     )
 except ImportError:  # 以脚本方式跑时项目根目录在 path 上
     import sys
@@ -37,16 +34,12 @@ except ImportError:  # 以脚本方式跑时项目根目录在 path 上
     from tools.definitions import (
         browser as browser_defs,
         file as file_defs,
-        memory as memory_defs,
-        reminder as reminder_defs,
         sandbox as sandbox_defs,
-        todo as todo_defs,
     )
 
 # 发现顺序：决定 make_tools 返回列表的顺序（测试只按名字取，不认顺序，
 # 但保持固定顺序方便排障）。
-_DEFINITION_MODULES = (sandbox_defs, file_defs, memory_defs, browser_defs,
-                       todo_defs, reminder_defs)
+_DEFINITION_MODULES = (file_defs, sandbox_defs, browser_defs)
 
 
 def _build_langchain_tool(tenant: str, spec: dict):
@@ -116,7 +109,7 @@ class ToolRegistry:
 
 
 def make_tools(tenant: str, disabled=None) -> list:
-    """给这个租户建一套工具（16 个，名字和 P3 之前一致）。
+    """给这个租户建一套工具（5 个原语：read / write / edit / exec / fetch）。
 
     disabled 是按租户关掉的工具名集合（租户开关）；不传就是全开。
     """

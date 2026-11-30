@@ -34,7 +34,7 @@ class AgentLoopConfig:
       不重试整张图——整图重跑会把已执行的工具再跑一遍）。
     retry_backoff_seconds：重试前等几秒。
     """
-    max_tool_rounds: int = 3
+    max_tool_rounds: int = 5
     recursion_limit: int = 30
     timeout_seconds: float = 120.0
     retry_attempts: int = 0
@@ -44,7 +44,7 @@ class AgentLoopConfig:
     def from_env(cls) -> "AgentLoopConfig":
         """从环境变量读配置（没配就用默认值；测试可直传数值）。"""
         return cls(
-            max_tool_rounds=_int_env("MAX_TOOL_ROUNDS", 3),
+            max_tool_rounds=_int_env("MAX_TOOL_ROUNDS", 5),
             recursion_limit=_int_env("LOOP_RECURSION_LIMIT", 30),
             timeout_seconds=_float_env("LOOP_TIMEOUT_SECONDS", 120.0),
             retry_attempts=_int_env("LOOP_RETRY_ATTEMPTS", 0),

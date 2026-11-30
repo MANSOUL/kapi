@@ -1,4 +1,4 @@
-"""浏览器工具定义（工具层）：browse_page。
+"""浏览器工具定义（工具层）：fetch（P7 原语）。
 
 只做参数校验 + 调 browser 服务，不再自己写业务逻辑；执行前过
 tools/executor.py 的权限检查（见 tools/registry.py 拼出来的
@@ -22,8 +22,8 @@ except ImportError:  # 以脚本方式跑时项目根目录在 path 上
     from infra import browser_service as browser_svc
 
 
-def browse_page_impl(tenant: str, url: str, screenshot: bool,
-                     urlopen=None) -> str:
+def fetch_page_impl(tenant: str, url: str, screenshot: bool,
+                    urlopen=None) -> str:
     """调 browser 服务打开页面；截图存到本租户工作区。
 
     urlopen 可注入（测试用 fake；不传就用 urllib.request.urlopen）。
@@ -31,7 +31,7 @@ def browse_page_impl(tenant: str, url: str, screenshot: bool,
     失败的原因（和 P3 之前单地址时的报错格式一致）。
     """
     if not url.startswith(("http://", "https://")):
-        return "browse_page 只支持 http:// 或 https:// 开头的地址"
+        return "fetch 只支持 http:// 或 https:// 开头的地址"
     try:
         d, via_tenant = browser_svc.browse_page(
             tenant, url, bool(screenshot), urlopen=urlopen)
@@ -51,11 +51,11 @@ def browse_page_impl(tenant: str, url: str, screenshot: bool,
 def specs(tenant: str) -> list:
     """本类工具的 spec 列表：registry 按它拼 LangChain 工具。"""
     return [
-        {"name": "browse_page",
+        {"name": "fetch",
          "description": "打开一个网页，返回标题和正文摘要；screenshot 为真时还截图保存到本租户工作区。",
          "params": [("url", inspect.Parameter.empty, str),
                     ("screenshot", False, bool)],
          "required": ("url",),
-         "handler": lambda args: browse_page_impl(
+         "handler": lambda args: fetch_page_impl(
              tenant, args["url"], args.get("screenshot", False))},
     ]
