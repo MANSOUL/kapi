@@ -155,6 +155,7 @@ function showChat(tenant){
  document.getElementById('chatView').style.display='flex';
  document.getElementById('who').textContent=tenant;
  document.getElementById('q').focus();
+ loadHistory();
 }
 function showLogin(msg){
  document.getElementById('chatView').style.display='none';
@@ -185,6 +186,24 @@ function logout(){
  showLogin();
 }
 function postChat(path, t){ return fetch(path,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({message:t})}); }
+function addHistoryBubble(role, text){ // 历史气泡：和实时气泡同一样式，只没有思考过程和用量行
+ const log=document.getElementById('log');
+ if(role==='user'){ const me=document.createElement('div'); me.className='msg me'; me.textContent=text; log.appendChild(me); return; }
+ const wrap=document.createElement('div'); wrap.className='msg ai';
+ wrap.innerHTML='<div class="who">助手</div><div class="answer"></div>';
+ wrap.querySelector('.answer').innerHTML=renderMarkdown(text);
+ log.appendChild(wrap);
+}
+async function loadHistory(){ // 刷新后恢复历史：读服务端的 chat_log，不是 localStorage
+ try{
+  const r=await fetch('/api/history');
+  if(!r.ok) return; // 401 未登录或服务异常：不挡聊天
+  const d=await r.json().catch(()=>({}));
+  const msgs=d.messages||[];
+  for(const m of msgs){ if(m.content) addHistoryBubble(m.role, m.content); }
+  if(msgs.length){ const log=document.getElementById('log'); log.scrollTop=log.scrollHeight; }
+ }catch(_){ /* 历史读不到也不挡聊天 */ }
+}
 async function send(e){e.preventDefault();
  const q=document.getElementById('q'); const t=q.value.trim(); if(!t) return; q.value='';
  const log=document.getElementById('log');

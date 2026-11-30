@@ -106,14 +106,23 @@ class TestServerSideCookie(unittest.TestCase):
 
 
 class TestChatHistory(unittest.TestCase):
-    """刷新后历史还在（2026-11-30）：前端进页拉 /api/history 恢复气泡。"""
+    """刷新后历史还在（2026-11-30）：两页进页都拉 /api/history 恢复气泡。
 
-    def test_chat_page_loads_history(self):
-        self.assertIn("/api/history", CHAT)
-        self.assertIn("loadHistory", CHAT)
-        self.assertIn("function addHistoryBubble", CHAT)
-        # 历史只恢复文本气泡：没有思考过程和用量行（chat_log 只存文本）
-        self.assertIn("不是 localStorage", CHAT)
+    两页都是聊天入口：agent 页（直连）和网关登录页（:8080，用户实际
+    用的那页）各有一份聊天 UI，历史恢复两边都要有，漏一处就是修了
+    个寂寞——2026-11-30 第一版只改了 agent 页，线上验证才发现。
+    """
+
+    def test_both_pages_load_history(self):
+        for page in (CHAT, LOGIN):
+            self.assertIn("/api/history", page)
+            self.assertIn("loadHistory", page)
+            self.assertIn("function addHistoryBubble", page)
+            # 历史只恢复文本气泡：没有思考过程和用量行（chat_log 只存文本）
+            self.assertIn("不是 localStorage", page)
+
+    def test_login_page_loads_history_on_show_chat(self):
+        self.assertIn("loadHistory();", LOGIN)
 
     def test_server_has_history_route(self):
         server = (ROOT / "agent" / "server.py").read_text(encoding="utf-8")
