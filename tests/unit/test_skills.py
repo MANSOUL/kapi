@@ -19,9 +19,9 @@ def _empty_ctx():
 
 class TestLoadSkill(unittest.TestCase):
     def test_all_skills_load_non_empty(self):
-        # P8：4 自家 + 4 vendor，共 8 个。
+        # P8：4 自家 + 4 vendor，共 8 个；2026-11-30 再加 persona，共 9 个。
         self.assertEqual(SKILL_NAMES, ("memory", "todo", "reminder",
-                                       "webpage", "pdf", "docx",
+                                       "webpage", "persona", "pdf", "docx",
                                        "xlsx", "pptx"))
         for name in SKILL_NAMES:
             with self.subTest(name=name):
@@ -33,6 +33,7 @@ class TestLoadSkill(unittest.TestCase):
         self.assertIn("todos.md", load_skill("todo"))
         self.assertIn("reminders.md", load_skill("reminder"))
         self.assertIn("/files/", load_skill("webpage"))
+        self.assertIn("persona.md", load_skill("persona"))
 
     def test_unknown_skill_raises_value_error(self):
         with self.assertRaises(ValueError):
@@ -64,6 +65,13 @@ class TestMatchSkills(unittest.TestCase):
             with self.subTest(text=text):
                 self.assertIn("webpage", match_skills(text))
 
+    def test_persona_triggers(self):
+        for text in ("把你的人设改成幽默一点", "换个人设",
+                     "你的性格能不能活泼点", "说话风格简洁一点",
+                     "换个风格"):
+            with self.subTest(text=text):
+                self.assertIn("persona", match_skills(text))
+
     def test_no_match_returns_empty(self):
         for text in ("今天天气不错", "你是谁", "晚上"):
             with self.subTest(text=text):
@@ -75,10 +83,10 @@ class TestMatchSkills(unittest.TestCase):
 
 
 class TestSkillSummaries(unittest.TestCase):
-    def test_summaries_are_eight_lines_in_order(self):
-        # P8：4 自家 + 4 vendor，共 8 行。
+    def test_summaries_are_nine_lines_in_order(self):
+        # P8：4 自家 + 4 vendor，共 8 行；2026-11-30 再加 persona，共 9 行。
         lines = skill_summaries().splitlines()
-        self.assertEqual(len(lines), 8)
+        self.assertEqual(len(lines), 9)
         for name, line in zip(SKILL_NAMES, lines):
             self.assertTrue(line.startswith(f"技能：{name}——"), line)
 

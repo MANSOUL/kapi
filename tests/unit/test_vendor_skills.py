@@ -62,9 +62,9 @@ class TestFrontmatter(unittest.TestCase):
         self.assertEqual(skill_meta("memory"), {})
         self.assertEqual(skill_meta("reminder"), {})
 
-    def test_skill_names_are_eight_in_order(self):
+    def test_skill_names_are_nine_in_order(self):
         self.assertEqual(SKILL_NAMES, ("memory", "todo", "reminder",
-                                       "webpage", "pdf", "docx",
+                                       "webpage", "persona", "pdf", "docx",
                                        "xlsx", "pptx"))
 
 
@@ -167,13 +167,13 @@ class TestVendorInjection(unittest.TestCase):
         block = skill_prompt_block("晚上8点提醒我喝水")
         self.assertNotIn("Kapi 环境说明", block)
 
-    def test_summaries_are_eight_lines_in_order(self):
+    def test_summaries_are_nine_lines_in_order(self):
         lines = skill_summaries().splitlines()
-        self.assertEqual(len(lines), 8)
+        self.assertEqual(len(lines), 9)
         for name, line in zip(SKILL_NAMES, lines):
             self.assertTrue(line.startswith(f"技能：{name}——"), line)
-        self.assertIn("pdf", lines[4])
-        self.assertIn("xlsx", lines[6])
+        self.assertIn("pdf", lines[5])
+        self.assertIn("xlsx", lines[7])
 
     def test_builtin_triggers_unaffected(self):
         # 自家 4 技能的触发与 P7 一致，且不误触发 vendor 技能。

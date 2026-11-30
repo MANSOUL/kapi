@@ -134,6 +134,7 @@ def _system_prompt(state: AgentState) -> str:
     checkpointer 时消息列表里只有本轮，历史仍走系统提示，不丢。
     """
     ctx = {
+        "tenant_id": state.get("tenant_id"),
         "due_notifications": state.get("due_notifications"),
         "summary": state.get("summary"),
         "facts": state.get("facts"),

@@ -19,11 +19,11 @@ vendor 文件本身一个字不动。
 import re
 from pathlib import Path
 
-SKILL_NAMES = ("memory", "todo", "reminder", "webpage",
+SKILL_NAMES = ("memory", "todo", "reminder", "webpage", "persona",
                "pdf", "docx", "xlsx", "pptx")
 
 # 自家技能（P7）：只在 skills/<name>/SKILL.md。
-BUILTIN_SKILLS = ("memory", "todo", "reminder", "webpage")
+BUILTIN_SKILLS = ("memory", "todo", "reminder", "webpage", "persona")
 
 # vendor 技能（P8）：Anthropic 官方技能原样 vendored 在
 # skills/vendor/<name>/，见 skills/vendor/README.md。
@@ -34,6 +34,7 @@ SUMMARIES = {
     "todo": "管理用户的待办事项：加待办、列待办、完成待办。",
     "reminder": "按用户说的时间设提醒、改提醒时间；到点后在下次聊天时当面提醒。",
     "webpage": "用户让做网页/页面/HTML 时，写一个静态网页文件，并给用户能打开的链接。",
+    "persona": "用户想换人设、改说话风格时，把新的人设写进 workspace/persona.md，下一轮就按新的人设说话。",
     "pdf": "读/改 PDF：提文字表格、填表、合并拆分、转图片（纯 Python，沙箱内可用；转图需 poppler，已装）。",
     "docx": "读/改 Word 文档：读取用 python-docx，合并 run、批注、校验可用；新建文档依赖 Node，本次未提供。",
     "xlsx": "读/改 Excel 表格：openpyxl/pandas 读写、markitdown 速览；公式重算依赖 LibreOffice，本次未提供，公式值需在 Excel 里打开后才显示。",
@@ -47,6 +48,7 @@ _KEYWORDS = {
     "todo": ("待办", "代办"),
     "reminder": ("提醒",),
     "webpage": ("网页", "页面", ".html", "HTML"),
+    "persona": ("人设", "性格", "说话风格", "说话方式", "换个风格"),
     # vendor 技能：子串词 = 文件后缀 + 中文触发词；
     # 英文触发词见 _EN_WORDS（单词边界匹配，见 match_skills）。
     "pdf": (".pdf", "PDF 文件", "pdf 文件", "PDF文件", "pdf文件"),
@@ -160,7 +162,7 @@ def load_skill(name):
 
 def skill_summaries():
     """每行 "技能：<name>——<一句话>"，固定顺序：
-    memory/todo/reminder/webpage/pdf/docx/xlsx/pptx。
+    memory/todo/reminder/webpage/persona/pdf/docx/xlsx/pptx。
     """
     return "\n".join(
         "技能：%s——%s" % (name, SUMMARIES[name]) for name in SKILL_NAMES

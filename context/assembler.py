@@ -10,11 +10,12 @@
 拼接顺序（待送达提醒 → 摘要 → 长期事实 → 最近对话 → 待办/提醒）。
 """
 import os
+import re
 from datetime import datetime, timezone
 
 try:
     from agent.config import SYSTEM_PROMPT, TOOLS_DOC
-    from agent.tenant import tenant_db
+    from agent.tenant import tenant_db, tenant_dirs
     from domain.memory import (
         DEFAULT_CONTEXT_MAX_CHARS,
         DEFAULT_CONTEXT_MAX_TURNS,
@@ -28,7 +29,7 @@ except ImportError:  # 以脚本方式运行 python3 agent/app.py 时，项目�
     from pathlib import Path
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
     from agent.config import SYSTEM_PROMPT, TOOLS_DOC
-    from agent.tenant import tenant_db
+    from agent.tenant import tenant_db, tenant_dirs
     from domain.memory import (
         DEFAULT_CONTEXT_MAX_CHARS,
         DEFAULT_CONTEXT_MAX_TURNS,
@@ -181,6 +182,23 @@ def assemble_context(tenant: str, llm=None, max_turns=None, max_chars=None,
             "summarized": summarized, "truncated": truncated}
 
 
+def get_tenant_persona(tenant: str | None) -> str:
+    """本租户的人设：workspace/persona.md 优先（用户跟 Kapi 说一声
+    就能改，见 skills/persona/SKILL.md，不用改代码、不用重新部署，
+    下一轮就按新的人设说话）；文件没有、读不出来或是空的，就用
+    仓库默认人设（agent/persona.md，启动时读进 SYSTEM_PROMPT）。
+    文件顶上的 <!-- --> 注释是给人看的说明，不发给模型。"""
+    if not tenant:
+        return SYSTEM_PROMPT
+    try:
+        workspace, _, _ = tenant_dirs(tenant)
+        text = (workspace / "persona.md").read_text(encoding="utf-8")
+    except OSError:
+        return SYSTEM_PROMPT
+    text = re.sub(r"<!--.*?-->", "", text, flags=re.S).strip()
+    return text or SYSTEM_PROMPT
+
+
 def messages_cover_history(messages) -> bool:
     """消息列表里是不是已经带了往轮的历史（不止本轮这一条用户消息）。
 
@@ -197,7 +215,10 @@ def messages_cover_history(messages) -> bool:
 
 def build_system_prompt(ctx: dict, include_history: bool = True,
                         user_text: str | None = None) -> str:
-    """拼系统提示：待送达提醒 → 摘要 → 长期事实 → 最近对话 → 待办/提醒 → 工具说明。
+    """拼系统提示：人设 → 工具说明 → 待送达提醒 → 摘要 → 长期事实 →
+    最近对话 → 待办/提醒 → 按需加载的技能全文。
+    人设按 ctx["tenant_id"] 取本租户的（workspace/persona.md，没有
+    就用仓库默认人设），所以用户改完人设下一轮就生效，不用重启。
     待送达提醒放最前面，模型先看到、先当面提醒用户。
     系统提示和最新用户消息永远不截断，只截旧历史/旧事实。
 
@@ -210,7 +231,7 @@ def build_system_prompt(ctx: dict, include_history: bool = True,
     没命中就不拼——技能摘要一直在 TOOLS_DOC 里，全文不常驻系统提示。
     加载失败时静默跳过，绝不阻塞拼提示。
     """
-    system = SYSTEM_PROMPT + "\n" + TOOLS_DOC
+    system = get_tenant_persona(ctx.get("tenant_id")) + "\n" + TOOLS_DOC
     for n in ctx.get("due_notifications") or []:
         system += (f"\n\n【待提醒】{n['text']}"
                    f"（应提醒时间 {n['due_at']}）：先把这条当面告诉用户。")
