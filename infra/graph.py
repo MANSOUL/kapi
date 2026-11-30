@@ -23,7 +23,9 @@ try:
     from infra import checkpoints as checkpoints_mod
     from loop.config import AgentLoopConfig
     from loop.hooks import LoopHooks
-    from loop.loop import decide_next
+    from loop.loop import (
+        CAP_TOOL_REASON, INTERRUPTED_TOOL_REASON, decide_next,
+    )
     from model.client import create_client, invoke
     from model.metering import extract_usage
     from model.metering import extract_usage
@@ -44,7 +46,9 @@ except ImportError:  # 以脚本方式跑时项目根目录不在 path 上
     from infra import checkpoints as checkpoints_mod
     from loop.config import AgentLoopConfig
     from loop.hooks import LoopHooks
-    from loop.loop import decide_next
+    from loop.loop import (
+        CAP_TOOL_REASON, INTERRUPTED_TOOL_REASON, decide_next,
+    )
     from model.client import create_client, invoke
     from model.metering import extract_usage
     from model.metering import extract_usage
@@ -80,6 +84,44 @@ def _last_user_text(messages) -> str | None:
         if isinstance(m, HumanMessage) and isinstance(m.content, str):
             return m.content or None
     return None
+
+
+def _ensure_tool_results(messages, reason):
+    """补齐缺失的工具结果（langchain 消息版）。
+
+    和 loop/loop.py 的 synthetic_tool_results 同一份语义，只是
+    消息是 langchain 对象（AIMessage / ToolMessage），合成结果
+    是 ToolMessage。缺失的按原顺序各补一条，插在调用消息的紧
+    后面。返回 (补全后的消息列表, 新补的 ToolMessage 列表)——
+    调用方把新补的一并返回进 state，让 checkpointer 也记下来，
+    下轮不再补。
+
+    不修的后果（2026-11-30 郴州 PPT 线上故障）：轮数到上限进
+    final_llm 时，最后一条 AIMessage 带 tool_calls、后面没有
+    ToolMessage，DeepSeek 直接 400，整轮报错；而且这条没结果的
+    调用会被 checkpointer 存下来，之后每一轮都 400，会话卡死。
+
+    判定“已配对”要按位置算：一个 ToolMessage 只能回答它之前的
+    调用（和 loop/loop.py 的 dict 版同一条规则）。
+    """
+    msgs = list(messages)
+    tool_after: dict = {}
+    for idx, m in enumerate(msgs):
+        if isinstance(m, ToolMessage):
+            tool_after.setdefault(m.tool_call_id, []).append(idx)
+    fixed: list = []
+    synthetic: list = []
+    for idx, m in enumerate(msgs):
+        fixed.append(m)
+        for tc in getattr(m, "tool_calls", None) or []:
+            tid = tc.get("id", "")
+            if not tid:
+                continue
+            if not any(j > idx for j in tool_after.get(tid, ())):
+                s = ToolMessage(content=reason, tool_call_id=tid)
+                synthetic.append(s)
+                fixed.append(s)
+    return fixed, synthetic
 
 
 def _system_prompt(state: AgentState) -> str:
@@ -166,28 +208,45 @@ def build_graph(tenant: str, loop_config: AgentLoopConfig | None = None,
                 "due_notifications": ctx.get("due_notifications", [])}
 
     def call_llm(state: AgentState) -> dict:
-        """调模型节点：带上系统提示（含摘要/记忆/最近对话）+ 对话，返回一条 AIMessage。"""
+        """调模型节点：带上系统提示（含摘要/记忆/最近对话）+ 对话，返回一条 AIMessage。
+
+        先修历史：checkpointer 里可能留着上一轮被中断的 tool_calls
+        （工具结果没落盘），不修直接调模型就 400；修出来的合成
+        结果一并返回进 state，让 checkpointer 记下来，下轮不再补。
+        """
         system = _system_prompt(state)
-        messages = [SystemMessage(content=system)] + list(state["messages"])
+        fixed, synthetic = _ensure_tool_results(
+            list(state["messages"]), INTERRUPTED_TOOL_REASON)
+        messages = [SystemMessage(content=system)] + fixed
         hooks.fire_before_llm(messages)
         obs_metrics.inc(obs_metrics.MODEL_CALLS)
         reply = invoke(llm_with_tools, messages)
         reply = hooks.fire_after_llm(reply)
         _record_metering(tenant, system + "\n" + "\n".join(
             str(getattr(m, "content", "")) for m in state["messages"]), reply)
-        return {"messages": [reply], "steps": state["steps"] + 1}
+        return {"messages": synthetic + [reply],
+                "steps": state["steps"] + 1}
 
     def final_llm(state: AgentState) -> dict:
-        """最后一轮：工具轮数已到上限，这次不带工具，强制模型直接回答。"""
+        """最后一轮：工具轮数已到上限，这次不带工具，强制模型直接回答。
+
+        上限时最后一条 AIMessage 里的工具调用还没执行——直接拿这段
+        历史调模型会 400。先给每个未执行的调用补一条合成结果（说明
+        已到上限、未执行），再调模型；合成结果一并返回进 state，
+        checkpointer 记下来，之后每轮的历史都是配对的。
+        """
         system = _system_prompt(state)
-        messages = [SystemMessage(content=system)] + list(state["messages"])
+        fixed, synthetic = _ensure_tool_results(
+            list(state["messages"]), CAP_TOOL_REASON)
+        messages = [SystemMessage(content=system)] + fixed
         hooks.fire_before_llm(messages)
         obs_metrics.inc(obs_metrics.MODEL_CALLS)
         reply = invoke(llm, messages)
         reply = hooks.fire_after_llm(reply)
         _record_metering(tenant, system + "\n" + "\n".join(
             str(getattr(m, "content", "")) for m in state["messages"]), reply)
-        return {"messages": [reply], "steps": state["steps"] + 1}
+        return {"messages": synthetic + [reply],
+                "steps": state["steps"] + 1}
 
     def call_tools(state: AgentState) -> dict:
         """工具节点：并行执行最后一条 AIMessage 里的工具调用。

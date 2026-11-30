@@ -43,6 +43,61 @@ def decide_next(state: dict, config: AgentLoopConfig) -> str:
     return "save_memory"
 
 
+# 合成工具结果的文案（dict 版和 langchain 版共用，见 infra/graph.py）：
+# 轮数到上限（final_llm）和上一轮被中断（修历史）是两种不同的原因，
+# 分开写，模型才知道该不该重新调。
+CAP_TOOL_REASON = "工具调用未执行：已到工具轮数上限，请根据已有信息直接回答。"
+INTERRUPTED_TOOL_REASON = (
+    "该工具调用未完成：上一轮被中断或超时，结果未知；"
+    "如需结果请重新调用。")
+
+
+def synthetic_tool_results(messages, reason):
+    """给缺失工具结果的调用补合成结果（dict 消息版，给 AgentLoop 用）。
+
+    任何带 tool_calls 的消息之后，必须有对应 tool_call_id 的
+    tool 结果——否则 OpenAI/DeepSeek 兼容接口直接 400
+    （"An assistant message with 'tool_calls' must be followed by
+    tool messages responding to each 'tool_call_id'"）。
+    触发场景有两个，都是 2026-11-30 郴州 PPT 线上故障里实锤的：
+    1) 轮数到上限强制收尾时，模型最后一次的工具调用还没执行，
+       就直接拿这段历史再调模型；
+    2) 上一轮被超时/中断打断，工具结果没落盘，下一轮历史里
+       留下一条没结果的 tool_calls。
+    缺失的按原顺序各补一条，插在各自调用的紧后面（保持
+    assistant(tool_calls) → tool 的顺序，接口才认），内容说明
+    原因，模型按需重调。已配对的不动，不重复补。
+    返回 (补全后的消息列表, 新补的 tool 消息列表)。
+
+    判定“已配对”要按位置算：一个 tool 结果只能回答它之前的调用。
+    只看整条列表会误判——模型换轮复用同一个 id 时，后面的调用
+    会被前面那轮的结果“冒认”成已回答（单测里复现过）。
+    """
+    msgs = list(messages or [])
+    # 每个 tool_call_id 对应的 tool 消息下标（只算原列表，不算新补的，
+    # 否则同一 id 的第二个调用会被第一个的合成结果冒认）。
+    tool_after: dict = {}
+    for idx, m in enumerate(msgs):
+        if isinstance(m, dict) and m.get("role") == "tool":
+            tool_after.setdefault(m.get("tool_call_id"), []).append(idx)
+    fixed = []
+    synthetic = []
+    for idx, m in enumerate(msgs):
+        fixed.append(m)
+        if not isinstance(m, dict):
+            continue
+        for tc in m.get("tool_calls") or []:
+            tid = tc.get("id", "")
+            if not tid:
+                continue
+            if not any(j > idx for j in tool_after.get(tid, ())):
+                s = {"role": "tool", "name": tc.get("name", ""),
+                     "tool_call_id": tid, "content": reason}
+                synthetic.append(s)
+                fixed.append(s)
+    return fixed, synthetic
+
+
 def _call_with_timeout(fn, timeout_seconds: float):
     """在 daemon 线程里跑 fn，超时报 TimeoutError。
 
@@ -133,6 +188,10 @@ class AgentLoop:
         config = self.config
         hooks = self.hooks
         history = [dict(m) for m in (messages or [])]
+        # 入口先修一次：调用方传进来的历史里可能留着上一轮被中断的
+        # tool_calls（结果没落盘），不修直接调模型就 400。
+        history, _ = synthetic_tool_results(
+            history, INTERRUPTED_TOOL_REASON)
         rounds = 0
         try:
             while True:
@@ -148,7 +207,13 @@ class AgentLoop:
                             "stopped": "done",
                             "reply": reply.get("content", "")}
                 if rounds >= config.max_tool_rounds:
-                    # 轮数到上限：强制收尾，再调一次模型但不再执行工具。
+                    # 轮数到上限：强制收尾。最后一次模型回复里带的工具
+                    # 调用还没执行——直接拿这段历史再调模型会 400
+                    # （接口要求每个 tool_call 后面必须有 tool 结果）。
+                    # 先给每个未执行的调用补一条合成结果（说明已到上限、
+                    # 未执行），再调收尾模型；工具本身不再执行。
+                    history, _ = synthetic_tool_results(
+                        history, CAP_TOOL_REASON)
                     hooks.fire_before_llm(history)
                     final = self._call_model(history)
                     final = hooks.fire_after_llm(final)

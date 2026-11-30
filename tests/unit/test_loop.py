@@ -12,7 +12,9 @@ from unittest import mock
 
 from loop.config import AgentLoopConfig
 from loop.hooks import LoopHooks
-from loop.loop import AgentLoop, decide_next, run_graph
+from loop.loop import (
+    AgentLoop, decide_next, run_graph, synthetic_tool_results,
+)
 from security.guardrails import check_injection, guardrail_note
 from security.secrets import assert_key_isolation
 from tools import executor as executor_mod
@@ -43,6 +45,64 @@ class TestDecideNext(unittest.TestCase):
             "steps": 3}
         self.assertEqual(decide_next(state, AgentLoopConfig(
             max_tool_rounds=3)), "final_llm")
+
+
+class TestSyntheticToolResults(unittest.TestCase):
+    """合成工具结果（dict 版）：缺失的补，已配对的不动。
+
+    2026-11-30 郴州 PPT 线上故障：轮数到上限 / 上一轮被中断时，
+    历史里会留一条没结果的 tool_calls，直接调模型就 400。
+    """
+
+    def test_dangling_call_gets_synthetic_right_after_it(self):
+        fixed, synthetic = synthetic_tool_results(
+            [{"role": "user", "content": "查"},
+             {"role": "assistant", "content": "",
+              "tool_calls": [{"name": "read", "args": {},
+                              "id": "c1"}]}],
+            "未执行")
+        self.assertEqual(len(synthetic), 1)
+        self.assertEqual(synthetic[0]["tool_call_id"], "c1")
+        self.assertEqual(synthetic[0]["content"], "未执行")
+        # 合成结果插在调用的紧后面，不是堆在末尾。
+        self.assertEqual(fixed[-1], synthetic[0])
+        self.assertEqual(fixed[-2]["tool_calls"][0]["id"], "c1")
+
+    def test_paired_calls_untouched(self):
+        msgs = [{"role": "user", "content": "查"},
+                {"role": "assistant", "content": "",
+                 "tool_calls": [{"name": "read", "args": {},
+                                 "id": "c1"}]},
+                {"role": "tool", "tool_call_id": "c1",
+                 "content": "结果"}]
+        fixed, synthetic = synthetic_tool_results(msgs, "未执行")
+        self.assertEqual(synthetic, [])
+        self.assertEqual(fixed, msgs)
+
+    def test_multiple_dangling_calls_each_get_one(self):
+        fixed, synthetic = synthetic_tool_results(
+            [{"role": "assistant", "content": "",
+              "tool_calls": [{"name": "a", "args": {}, "id": "c1"},
+                             {"name": "b", "args": {}, "id": "c2"}]}],
+            "未执行")
+        self.assertEqual([s["tool_call_id"] for s in synthetic],
+                         ["c1", "c2"])
+        self.assertEqual(len(fixed), 3)
+
+    def test_same_id_reused_later_still_needs_its_own_result(self):
+        """同一 id 在后面又出现一次，也要再补一条——一个 tool 结果
+        只能回答它之前的调用，不能“冒认”后面的调用。"""
+        msgs = [{"role": "assistant", "content": "",
+                 "tool_calls": [{"name": "read", "args": {},
+                                 "id": "c1"}]},
+                {"role": "tool", "tool_call_id": "c1",
+                 "content": "结果"},
+                {"role": "assistant", "content": "",
+                 "tool_calls": [{"name": "read", "args": {},
+                                 "id": "c1"}]}]
+        _, synthetic = synthetic_tool_results(msgs, "未执行")
+        self.assertEqual(len(synthetic), 1)
+        self.assertEqual(synthetic[0]["tool_call_id"], "c1")
 
 
 class TestAgentLoop(unittest.TestCase):
@@ -90,6 +150,41 @@ class TestAgentLoop(unittest.TestCase):
         # max_tool_rounds=2：和原来 graph 的 route() 同一份语义
         #（第 2 次调模型后 steps=2 已到上限，不再进 tools）。
         self.assertEqual(len(executed), 1)
+
+    def test_max_rounds_final_call_has_tool_results(self):
+        """到上限收尾时，最后一次模型调用的历史必须配对。
+
+        2026-11-30 郴州 PPT 线上故障：收尾调用的历史以一条没结果
+        的 tool_calls 结尾，DeepSeek 直接 400。修复后收尾调用前
+        先给未执行的调用补合成结果，模型看到的是配对的历史。
+        """
+        seen_histories = []
+        executed = []
+
+        def model_fn(messages):
+            seen_histories.append(list(messages))
+            return _model_reply("", [{"name": "read", "args": {},
+                                      "id": "c1"}])
+
+        def tool_fn(name, args):
+            executed.append(name)
+            return "结果"
+
+        loop = AgentLoop(AgentLoopConfig(max_tool_rounds=2),
+                         model_fn=model_fn, tool_fn=tool_fn)
+        result = loop.run([{"role": "user", "content": "查"}])
+        self.assertEqual(result["stopped"], "max_rounds")
+        # 工具只执行了一次（收尾的合成结果不是真执行）。
+        self.assertEqual(executed, ["read"])
+        # 最后一次模型调用的历史里，c1 必须有对应的 tool 结果。
+        final_history = seen_histories[-1]
+        tool_ids = [m.get("tool_call_id") for m in final_history
+                    if m.get("role") == "tool"]
+        self.assertIn("c1", tool_ids)
+        synthetic = [m for m in final_history
+                     if m.get("role") == "tool"
+                     and "上限" in (m.get("content") or "")]
+        self.assertEqual(len(synthetic), 1)
 
     def test_timeout_does_not_hang(self):
         """超时不挂死：模型睡 5 秒，循环要在 1 秒内报 TimeoutError。"""
