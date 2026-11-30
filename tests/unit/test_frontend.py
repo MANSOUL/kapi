@@ -133,5 +133,37 @@ class TestChatHistory(unittest.TestCase):
         self.assertIn("get_history", server)
 
 
+class TestChatBeautify(unittest.TestCase):
+    """前端美化（2026-11-30）：去 header、悬浮头像、隐藏滚动条、
+    全屏、自适应输入框。两页都要有。"""
+
+    def test_no_header_fullscreen_no_scrollbar(self):
+        for page in (CHAT, LOGIN):
+            self.assertNotIn("<header", page)
+            self.assertNotIn("max-width:780px", page)
+            self.assertIn("scrollbar-width:none", page)
+            self.assertIn("::-webkit-scrollbar{display:none}", page)
+
+    def test_avatar_present(self):
+        for page in (CHAT, LOGIN):
+            self.assertIn('class="avatar"', page)
+            self.assertIn("AVATAR_SVG", page)
+            self.assertIn("mini-avatar", page)
+
+    def test_textarea_autogrow(self):
+        for page in (CHAT, LOGIN):
+            self.assertIn('<textarea id="q"', page)
+            self.assertIn("function autogrow", page)
+            self.assertIn("Shift+Enter", page)
+            self.assertNotIn('<input id="q"', page)
+
+    def test_login_menu_keeps_logout(self):
+        # header 没了，退出收进头像菜单：用户名和退出按钮还在。
+        self.assertIn('id="menu"', LOGIN)
+        self.assertIn('id="who"', LOGIN)
+        self.assertIn("toggleMenu", LOGIN)
+        self.assertIn("logout()", LOGIN)
+
+
 if __name__ == "__main__":
     unittest.main()
