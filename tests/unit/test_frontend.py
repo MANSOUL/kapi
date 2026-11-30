@@ -82,7 +82,10 @@ class TestSessionRestore(unittest.TestCase):
         self.assertIn("function logout", LOGIN)
         self.assertIn("max-age=0", LOGIN)
         self.assertNotIn("Bearer", LOGIN)
-        self.assertNotIn("localStorage", LOGIN)
+        # 不用 localStorage 存身份：只禁 API 调用（localStorage./[），
+        # 注释里提一句“不是 localStorage”不算用（历史恢复的说明文案）。
+        self.assertNotIn("localStorage.", LOGIN)
+        self.assertNotIn("localStorage[", LOGIN)
         # 登录表单还在
         self.assertIn('id="u"', LOGIN)
         self.assertIn('id="p"', LOGIN)
