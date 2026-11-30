@@ -10,9 +10,12 @@
 # 的能力分档）：docx/pptx 的创建路径和 xlsx 的公式重算本次延期。
 FROM python:3.12-slim
 # poppler-utils：pdf2image 转图要调 pdftoppm。
-# 服务器在阿里云上，PyPI 官方源又慢又经常返回空索引，
-# 改用阿里云内网镜像（和 agent/Dockerfile 同一个原因，2026-11-26）。
-RUN apt-get update -qq \
+# 服务器在阿里云上，deb.debian.org 默认源经常卡死（2026-11-30 沙箱构建
+# 时 apt-get update 在这一步卡了 12 分钟以上）；改走阿里云内网镜像，
+# 和 pip 镜像同一个策略。
+RUN sed -i 's|http://deb.debian.org|http://mirrors.cloud.aliyuncs.com|g' \
+      /etc/apt/sources.list.d/debian.sources \
+    && apt-get update -qq \
     && apt-get install -y --no-install-recommends poppler-utils \
     && rm -rf /var/lib/apt/lists/*
 COPY sandbox/requirements.txt ./requirements.txt

@@ -6,7 +6,11 @@ WORKDIR /app
 # 客户端在单独的 docker-cli 包里——网关镜像 2026-11-26 因此报过 502；
 # agent 镜像一直没装，导致 P7 的 exec 只能走本地回退（未隔离），
 # 2026-11-30 线上验证发现后补上。
-RUN apt-get update -qq \
+# 另：deb.debian.org 默认源在阿里云上经常卡死（2026-11-30 沙箱构建
+# 时 apt-get update 卡了 12 分钟以上），先换阿里云内网镜像再 update。
+RUN sed -i 's|http://deb.debian.org|http://mirrors.cloud.aliyuncs.com|g' \
+      /etc/apt/sources.list.d/debian.sources \
+    && apt-get update -qq \
     && apt-get install -y --no-install-recommends docker-cli \
     && rm -rf /var/lib/apt/lists/*
 # agent-api 用 LangGraph 编排：先装依赖，再拷代码
