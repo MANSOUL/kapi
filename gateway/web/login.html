@@ -300,7 +300,7 @@ async function send(e){e.preventDefault();
  log.appendChild(me); log.scrollTop=log.scrollHeight;
  // 先把助手气泡占出来：思考过程折叠区 + 回答区 + 跳动的点，用户不用干等。
  const wrap=document.createElement('div'); wrap.className='msg ai';
- wrap.innerHTML=`<div class="who"><span class="mini-avatar">${AVATAR_SVG}</span>助手</div><details class="think" open><summary>思考过程</summary><div class="tlog"></div></details><div class="answer"><span class="dots">思考中</span></div>`;
+ wrap.innerHTML=`<div class="who"><span class="mini-avatar">${AVATAR_SVG}</span>助手</div><details class="think"><summary>思考过程</summary><div class="tlog"></div></details><div class="answer"><span class="dots">思考中</span></div>`;
  log.appendChild(wrap); log.scrollTop=log.scrollHeight;
  const tlog=wrap.querySelector('.tlog'), ans=wrap.querySelector('.answer');
  const thinking=wrap.querySelector('.think');

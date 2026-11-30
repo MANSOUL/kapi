@@ -73,6 +73,25 @@ class TestReasoningCoalesced(unittest.TestCase):
             self.assertIn("thinkLine(tlog, '🔧 调用工具 '", page)
 
 
+class TestThinkingCollapsed(unittest.TestCase):
+    """思考过程默认折叠（2026-11-30）：工具调用、权限拒绝、exec 输出
+    这些施工记录不能默认摊开占地方，想看再点“思考过程”展开。
+
+    回归：模板里曾经带 open，生成时整段摊开；现在去掉 open，生成
+    时也折着；回答完成后 finish() 本来就会关，保留。
+    """
+    def test_thinking_starts_collapsed(self):
+        for page in (CHAT, LOGIN):
+            self.assertIn(
+                '<details class="think"><summary>思考过程</summary>',
+                page)
+            self.assertNotIn('<details class="think" open>', page)
+
+    def test_finish_still_closes_thinking(self):
+        for page in (CHAT, LOGIN):
+            self.assertIn("thinking.open=false", page)
+
+
 class TestSessionRestore(unittest.TestCase):
     def test_login_page_restores_from_cookie(self):
         # 刷新后：问一句 /api/me，认得出就进聊天；JS 不读不存 token。
