@@ -70,6 +70,33 @@ from langchain_core.messages import HumanMessage
 # 审批通道，ask = 记审计 + 拒绝（见 tools/permissions.py）。
 APPROVAL_POLICY = "deny>ask>allow; ask=deny+审计（本阶段无审批通道）"
 
+# 历史记录：默认返回最近 100 行（一问一答 50 轮），上限 200 行。
+DEFAULT_HISTORY_LIMIT = 100
+MAX_HISTORY_LIMIT = 200
+
+
+def get_history(tenant: str, limit: int = DEFAULT_HISTORY_LIMIT) -> list:
+    """该租户的聊天历史：chat_log 尾部若干行，按时间顺序返回
+    [{"role": "user"|"assistant", "content": ...}]。
+
+    用 chat_log 而不是 checkpointer：checkpointer 的消息里混着工具
+    调用、工具结果和系统提示，过滤麻烦、体量大；chat_log 只有一问一答
+    的干净文本。读全量（含已归档的行）再取尾部——归档只是“折进摘要”，
+    不是删除，旧轮次也该在历史里。任何失败返回 []，绝不阻塞页面加载。
+    """
+    try:
+        limit = max(1, min(int(limit), MAX_HISTORY_LIMIT))
+    except (TypeError, ValueError):
+        limit = DEFAULT_HISTORY_LIMIT
+    try:
+        with tenant_db(tenant) as conn:
+            rows = create_store(conn).list_all_chat_rows()
+    except Exception:  # noqa: BLE001 - 历史读不到时返回空，不阻塞页面
+        return []
+    return [{"role": role, "content": content}
+            for _rowid, _ts, role, content in rows[-limit:]
+            if role in ("user", "assistant") and content]
+
 
 class ChatService:
     """一次聊天请求的编排入口。"""

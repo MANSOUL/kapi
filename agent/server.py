@@ -1,6 +1,6 @@
 """HTTP 服务（传输层）：只剩路由分发 + 请求校验入口。
 
-路由：/（聊天页）、/api/health、/api/chat、/api/chat/stream（SSE，见
+路由：/（聊天页）、/api/health、/api/history（聊天历史）、/api/chat、/api/chat/stream（SSE，见
 _handle_chat_stream）、/api/me、/api/metrics、
 /files/<路径>。聊天页是 agent/web/chat.html 静态文件，后端只读文件
 返回，不再内嵌 HTML 字符串；/files/ 的实现在 agent/file_server.py；
@@ -27,14 +27,16 @@ import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import urlparse
+from urllib.parse import parse_qs, urlparse
 
 try:
     from .config import DATA_DIR, MODEL, PORT, SINGLE_TENANT_MODE, TENANT_ID
     from .file_server import serve_file
     from .memory import check_due_reminders
     from .tenant import get_tenant
-    from app.chat_service import chat_stream_with_events, chat_with_events
+    from app.chat_service import (
+        chat_stream_with_events, chat_with_events, get_history,
+    )
     from errors.codes import (
         ApiError, bad_request, model_failure, not_found,
         tenant_isolation_violation, unauthenticated,
@@ -49,7 +51,9 @@ except ImportError:  # 以脚本方式运行 python3 agent/app.py 时
     from file_server import serve_file
     from memory import check_due_reminders
     from tenant import get_tenant
-    from app.chat_service import chat_stream_with_events, chat_with_events
+    from app.chat_service import (
+        chat_stream_with_events, chat_with_events, get_history,
+    )
     from errors.codes import (
         ApiError, bad_request, model_failure, not_found,
         tenant_isolation_violation, unauthenticated,
@@ -192,6 +196,21 @@ class Handler(BaseHTTPRequestHandler):
                 self._send(200, json.dumps({"tenant": tenant},
                                            ensure_ascii=False),
                            "application/json")
+        elif path == "/api/history":
+            # 刷新后恢复历史：读该租户 chat_log 的尾部（见
+            # app/chat_service.get_history）；未登录 401，读失败返回空列表，
+            # 绝不阻塞页面加载。
+            tenant = self._need_tenant()
+            if tenant:
+                qs = parse_qs(urlparse(self.path).query)
+                try:
+                    limit = int((qs.get("limit") or ["100"])[0])
+                except ValueError:
+                    limit = 100
+                self._send(200, json.dumps(
+                    {"messages": get_history(tenant, limit),
+                     "session_id": "default"}, ensure_ascii=False),
+                    "application/json")
         elif path.startswith("/files/"):
             tenant = self._need_tenant()
             if tenant:

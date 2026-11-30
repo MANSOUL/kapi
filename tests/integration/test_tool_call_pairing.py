@@ -11,7 +11,6 @@ checkpointer 存下来，之后每一轮都 400，会话卡死。
 """
 import os
 import unittest
-import uuid
 from datetime import datetime, timezone
 from unittest import mock
 
@@ -21,6 +20,7 @@ from agent.tenant import checkpoint_db_path
 from app.chat_service import ChatService
 from infra import checkpoints as checkpoints_mod
 from langchain_core.messages import AIMessage, ToolMessage
+from langgraph.checkpoint.base.id import uuid6
 from session.session import SessionManager
 
 
@@ -98,7 +98,11 @@ class TestInterruptedHistory(_PairingCase):
              "type": "tool_call"}]))
         cv["messages"] = msgs
         ck["channel_values"] = cv
-        ck["id"] = str(uuid.uuid4())
+        # 新 checkpoint 的 id 必须用 langgraph 自己的 uuid6（时间有序）：
+        # get_tuple 取的是 checkpoint_id 字符串最大的那一行，随机
+        # uuid4 可能比上一行小，写进去也读不到（2026-11-30 线上
+        # heal 时实测踩过这个坑）。
+        ck["id"] = str(uuid6())
         ck["ts"] = datetime.now(timezone.utc).isoformat()
         # channel_versions / versions_seen 是 langgraph 的复合版本串
         # （不是整数），原样保留：put() 只把整个 checkpoint 字典

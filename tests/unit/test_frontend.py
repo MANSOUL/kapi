@@ -105,5 +105,21 @@ class TestServerSideCookie(unittest.TestCase):
         self.assertIn("verify_token", tenant)
 
 
+class TestChatHistory(unittest.TestCase):
+    """刷新后历史还在（2026-11-30）：前端进页拉 /api/history 恢复气泡。"""
+
+    def test_chat_page_loads_history(self):
+        self.assertIn("/api/history", CHAT)
+        self.assertIn("loadHistory", CHAT)
+        self.assertIn("function addHistoryBubble", CHAT)
+        # 历史只恢复文本气泡：没有思考过程和用量行（chat_log 只存文本）
+        self.assertIn("不是 localStorage", CHAT)
+
+    def test_server_has_history_route(self):
+        server = (ROOT / "agent" / "server.py").read_text(encoding="utf-8")
+        self.assertIn('"/api/history"', server)
+        self.assertIn("get_history", server)
+
+
 if __name__ == "__main__":
     unittest.main()
