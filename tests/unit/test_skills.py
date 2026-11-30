@@ -18,9 +18,11 @@ def _empty_ctx():
 
 
 class TestLoadSkill(unittest.TestCase):
-    def test_all_four_skills_load_non_empty(self):
+    def test_all_skills_load_non_empty(self):
+        # P8：4 自家 + 4 vendor，共 8 个。
         self.assertEqual(SKILL_NAMES, ("memory", "todo", "reminder",
-                                       "webpage"))
+                                       "webpage", "pdf", "docx",
+                                       "xlsx", "pptx"))
         for name in SKILL_NAMES:
             with self.subTest(name=name):
                 text = load_skill(name)
@@ -73,9 +75,10 @@ class TestMatchSkills(unittest.TestCase):
 
 
 class TestSkillSummaries(unittest.TestCase):
-    def test_summaries_are_four_lines_in_order(self):
+    def test_summaries_are_eight_lines_in_order(self):
+        # P8：4 自家 + 4 vendor，共 8 行。
         lines = skill_summaries().splitlines()
-        self.assertEqual(len(lines), 4)
+        self.assertEqual(len(lines), 8)
         for name, line in zip(SKILL_NAMES, lines):
             self.assertTrue(line.startswith(f"技能：{name}——"), line)
 

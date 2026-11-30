@@ -28,7 +28,7 @@ cd ~/workspace/multi-tenant-agent
   `TENANT_ID=demo`、测试密钥、假 `LLM_API_KEY`、`DATA_DIR` 强制指向
   临时目录。
 
-## 覆盖（共 384 项，全过）
+## 覆盖（共 409 项，全过）
 
 | 文件 | 项数 | 覆盖 |
 |---|---|---|
@@ -38,7 +38,8 @@ cd ~/workspace/multi-tenant-agent
 | `unit/test_loop.py` | 24 | P3：路由 3 + 循环驱动 6 + 配置 2（默认 max_tool_rounds 改为 5）+ run_graph 2 + 权限 6（原语名）+ 防线 4 + 密钥隔离 1 |
 | `unit/test_permissions.py` | 11 | P7 原语权限：write/edit 工作区内外 7 + exec 沙箱 1 + 未知工具 deny 1 + 旧工具名 deny 1 + read/fetch/exec allow 1 |
 | `unit/test_primitives.py` | 16 | P7 新增：read 翻页/缺失 2 + write 覆盖 1 + edit 成功/0 命中/多命中/缺失 4 + exec 真 shell 4 + fetch 假 urlopen/超时/拒绝 5 |
-| `unit/test_skills.py` | 16 | P7 新增：load_skill 3 + match_skills 6 + 摘要/全文块 3 + build_system_prompt 按需注入 4 |
+| `unit/test_skills.py` | 16 | P7 新增：load_skill 3 + match_skills 6 + 摘要/全文块 3 + build_system_prompt 按需注入 4（P8：技能数断言 4→8，摘要行数断言 4→8） |
+| `unit/test_vendor_skills.py` | 25 | P8 新增：frontmatter 解析 6 + vendor 触发（中英）7 + vendor 文件存在 4 + 注入块/Kapi 环境说明 6 + build_system_prompt 注入 vendor 2 |
 | `unit/test_file_state.py` | 18 | P7 新增：facts 文件 4 + todos 文件 4 + reminders 文件 6 + 迁移幂等/保留备份/跳过已有文件 3 + 手写重复行纠正 1 |
 | `unit/test_audit.py` | 5 | P7 新增：工具调用落盘 1 + 拒绝落盘 1 + ask 拒绝落盘 1 + 内存与落盘一致 1 + 空租户不落盘 1 |
 | `unit/test_dedupe.py` | 5 | 去重：build_system_prompt 2 + messages_cover_history 1 + e2e 两轮 2（假模型改走 read/write 原语） |
@@ -70,6 +71,16 @@ facts_rows / todos_rows；原语、技能、文件状态、审计各新增一个
 deny）、规则测试 +1（grounding 断言）；其余文件只换调用层与断言目标，
 项数不变。被删断言的去向见各测试文件的注释与本文件末尾的“P7 废弃断言”
 一节。
+
+P8（2026-11-30）引入 vendor 文档技能，总数 384 → 409（+25）：
+Anthropic 官方 pdf/docx/xlsx/pptx 原样 vendored 到 skills/vendor/，
+loader 兼容标准 SKILL.md（标准库解析 frontmatter，不引 PyYAML），
+触发词 = 后缀/中文子串 + 英文单词边界匹配（防 "word" 误命中
+"password"），注入 vendor 全文时前面加 Kapi 环境说明。
+新增 `unit/test_vendor_skills.py` 25 项（frontmatter 6 + 触发 7 +
+文件存在 4 + 注入块 6 + 系统提示注入 2）；`test_skills.py` 只改两处
+锁死技能数的断言（4→8）。自家 4 技能的触发、摘要、注入行为不变，
+由原测试 + 新文件里的 `test_builtin_triggers_unaffected` 共同锁死。
 
 P0（2026-11-27）新增 `unit/test_event_log.py` 5 项，总数 110 → 115。
 P1（2026-11-27）新增 `integration/test_transport.py` 21 项，总数 115 → 136：

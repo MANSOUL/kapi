@@ -86,6 +86,19 @@ services:
     image: multi-tenant-agent-browser:latest
     profiles: ["build"]
 
+  # 沙箱镜像（P8，不常驻、不自动起）：
+  #   docker compose --profile build build sandbox-image
+  # 构建出来就是 SANDBOX_IMAGE（默认 multi-tenant-agent-sandbox:latest），
+  # agent 的 exec 原语用它起每会话沙箱容器；vendor 技能的 scripts/
+  # 烘在镜像内的 /skills/<技能>/scripts/，依赖也已装好。
+  # 部署前必须先 build 它，不然 exec 会因镜像不存在回退到本地模式。
+  sandbox-image:
+    build:
+      context: .
+      dockerfile: sandbox/Dockerfile
+    image: multi-tenant-agent-sandbox:latest
+    profiles: ["build"]
+
   # 可选服务：当前版本 agent 默认用每租户 SQLite，不依赖它俩。
   # 留给以后做共享元数据（postgres）/ 限流缓存（redis）时用。
   # 默认不启动，需要时：docker compose --profile optional up -d
