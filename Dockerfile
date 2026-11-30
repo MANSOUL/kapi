@@ -1,5 +1,14 @@
 FROM python:3.12-slim
 WORKDIR /app
+# 沙箱要起每会话容器，agent 容器里必须有 docker 客户端（只要 CLI，
+# 不在 agent 里跑 daemon；socket 由网关挂载 /var/run/docker.sock:ro）。
+# 注意：Debian trixie 的 docker.io 包里没有 docker 客户端二进制，
+# 客户端在单独的 docker-cli 包里——网关镜像 2026-11-26 因此报过 502；
+# agent 镜像一直没装，导致 P7 的 exec 只能走本地回退（未隔离），
+# 2026-11-30 线上验证发现后补上。
+RUN apt-get update -qq \
+    && apt-get install -y --no-install-recommends docker-cli \
+    && rm -rf /var/lib/apt/lists/*
 # agent-api 用 LangGraph 编排：先装依赖，再拷代码
 COPY agent/requirements.txt ./agent/requirements.txt
 # 服务器在阿里云上，PyPI 官方源又慢又经常返回空索引，
