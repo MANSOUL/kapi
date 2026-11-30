@@ -1,6 +1,7 @@
 """HTTP 服务（传输层）：只剩路由分发 + 请求校验入口。
 
-路由：/（聊天页）、/api/health、/api/history（聊天历史）、/api/chat、/api/chat/stream（SSE，见
+路由：/（聊天页）、/api/health、/api/history（聊天历史）、/api/files
+（工作区文件列表）、/api/chat、/api/chat/stream（SSE，见
 _handle_chat_stream）、/api/me、/api/metrics、
 /files/<路径>。聊天页是 agent/web/chat.html 静态文件，后端只读文件
 返回，不再内嵌 HTML 字符串；/files/ 的实现在 agent/file_server.py；
@@ -31,7 +32,7 @@ from urllib.parse import parse_qs, urlparse
 
 try:
     from .config import DATA_DIR, MODEL, PORT, SINGLE_TENANT_MODE, TENANT_ID
-    from .file_server import serve_file
+    from .file_server import list_workspace, serve_file
     from .memory import check_due_reminders
     from .tenant import get_tenant
     from app.chat_service import (
@@ -48,7 +49,7 @@ except ImportError:  # 以脚本方式运行 python3 agent/app.py 时
     import sys
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
     from config import DATA_DIR, MODEL, PORT, SINGLE_TENANT_MODE, TENANT_ID
-    from file_server import serve_file
+    from file_server import list_workspace, serve_file
     from memory import check_due_reminders
     from tenant import get_tenant
     from app.chat_service import (
@@ -210,6 +211,15 @@ class Handler(BaseHTTPRequestHandler):
                 self._send(200, json.dumps(
                     {"messages": get_history(tenant, limit),
                      "session_id": "default"}, ensure_ascii=False),
+                    "application/json")
+        elif path == "/api/files":
+            # 工作区文件浏览器：返回本租户 workspace 的目录树（见
+            # file_server.list_workspace）；只列 /files/ 能打开的文件，
+            # 点开不会 403。未登录 401，读失败返回空树。
+            tenant = self._need_tenant()
+            if tenant:
+                self._send(200, json.dumps(
+                    {"files": list_workspace(tenant)}, ensure_ascii=False),
                     "application/json")
         elif path.startswith("/files/"):
             tenant = self._need_tenant()

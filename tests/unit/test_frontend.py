@@ -165,5 +165,18 @@ class TestChatBeautify(unittest.TestCase):
         self.assertIn("logout()", LOGIN)
 
 
+class TestFileBrowser(unittest.TestCase):
+    """工作区文件浏览器（2026-11-30）：两页都有文件按钮和抽屉。"""
+
+    def test_file_browser_ui(self):
+        for page in (CHAT, LOGIN):
+            self.assertIn('id="filesBtn"', page)
+            self.assertIn('id="filesPanel"', page)
+            self.assertIn("toggleFiles", page)
+            self.assertIn("loadFiles", page)
+            self.assertIn("/api/files", page)
+            self.assertIn("filesCount", page)
+
+
 if __name__ == "__main__":
     unittest.main()
