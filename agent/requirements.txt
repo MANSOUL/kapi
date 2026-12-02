@@ -17,3 +17,10 @@ psycopg2-binary==2.9.13
 # 原样进 additional_kwargs（ChatOpenAI 1.8.5 的 chunk 转换会丢掉它），
 # 流式思考过程和真实用量都靠它。mtvenv 实测可装 1.2.1。
 langchain-deepseek==1.2.1
+# MCP 客户端（调外部 MCP 服务器）：langchain-mcp-adapters 的
+# MultiServerMCPClient（stdio / SSE / streamable HTTP 三种传输）。
+# 2026-12-02 在 mtvenv 实测可装 0.3.2 + mcp 1.30.0；
+# 注意 adapter 的工具只有异步 coroutine，没有同步 func，
+# 同步执行走 tools/mcp_runtime.run_mcp_tool_sync。
+langchain-mcp-adapters==0.3.2
+mcp==1.30.0

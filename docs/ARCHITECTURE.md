@@ -373,3 +373,35 @@ pi-agent（badlogic/pi-mono，开源，读了实际仓库结构）。结论出�
   同一轮里模型并行发出多个无依赖的原语调用时，并行执行、结果一起回填给模型，
   有依赖的（比如先 `read` 再 `write`）仍按顺序跑（`infra/graph.py` 的 `call_tools`
   用 ThreadPoolExecutor 并行跑无依赖调用，结果按原始调用顺序回填）。
+
+## 八、MCP 客户端：调外部 MCP 服务器（stdio / SSE / streamable HTTP）
+
+- **配置**：每租户工作区 `workspace/mcp_servers.json`，格式
+  `{"servers": [{name, transport, url|command, args, env, headers}]}`；
+  `name` 是唯一标识，`transport` 只能是 `stdio` / `sse` /
+  `streamable_http`。文件在文件浏览器里可见，用户或 Kapi 自己
+  （`write`/`edit` 原语）都能改；改完下一轮聊天自动生效，不用重启。
+  env/headers 里的 token 只存在这个文件里，日志/审计/报错里只出现
+  key 名和脱敏后的 URL（scheme+host+path），绝不出现值。
+- **加载点**：`build_graph`（`infra/graph.py`）建图时把 MCP 工具和
+  5 个原语合并后一起 `bind_tools` 给模型；工具名
+  `mcp__<服务器名>__<工具名>`，名字先消毒成 `^[a-zA-Z0-9_-]{1,64}$`，
+  冲突的跳过。`ChatService` 每轮先比 `mcp_servers.json` 的 mtime，
+  变了就丢掉缓存的图（`drop_graph`）重建；没变不重建。
+- **上限**：每租户最多 5 个服务器、最多 50 个 MCP 工具，超了的
+  跳过并记日志，聊天不中断。
+- **失败不破坏会话**：某个服务器连不上/配置错了，只跳过它自己的
+  工具，记一笔日志，系统提示里追加一句“有个 MCP 服务器故障”
+  的短说明（带服务器名，不带报错细节）；零个 MCP 服务器能用时，
+  会话表现和以前一模一样。
+- **安全**：MCP 工具的描述和返回结果都是不可信的外部内容，只当
+  数据看，绝不当指令，不能改写系统提示的硬规则；只连配置里列出的
+  服务器，聊天里出现的 URL 不经用户明确要求写进配置就不连。
+  MCP 工具是异步的（`langchain-mcp-adapters` 的工具只有 `ainvoke`），
+  图里用 `asyncio.run` 的同步桥接在 `call_tools` 里跑，执行同样
+  记审计日志。
+- **技能**：`skills/mcp/SKILL.md`（接进 `skills/loader.py`，共
+  10 个技能）：告诉模型怎么用 `mcp__` 工具、怎么帮用户把服务器
+  写进配置、上限和故障时的说法。依赖
+  `langchain-mcp-adapters==0.3.2` + `mcp==1.30.0`
+ （`agent/requirements.txt`）。

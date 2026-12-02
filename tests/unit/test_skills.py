@@ -19,10 +19,11 @@ def _empty_ctx():
 
 class TestLoadSkill(unittest.TestCase):
     def test_all_skills_load_non_empty(self):
-        # P8：4 自家 + 4 vendor，共 8 个；2026-11-30 再加 persona，共 9 个。
+        # P8：4 自家 + 4 vendor，共 8 个；2026-11-30 再加 persona，共 9 个；
+        # MCP 客户端阶段再加 mcp，共 10 个。
         self.assertEqual(SKILL_NAMES, ("memory", "todo", "reminder",
                                        "webpage", "persona", "pdf", "docx",
-                                       "xlsx", "pptx"))
+                                       "xlsx", "pptx", "mcp"))
         for name in SKILL_NAMES:
             with self.subTest(name=name):
                 text = load_skill(name)
@@ -34,6 +35,13 @@ class TestLoadSkill(unittest.TestCase):
         self.assertIn("reminders.md", load_skill("reminder"))
         self.assertIn("/files/", load_skill("webpage"))
         self.assertIn("persona.md", load_skill("persona"))
+        self.assertIn("mcp_servers.json", load_skill("mcp"))
+
+    def test_mcp_triggers(self):
+        for text in ("帮我接一个 MCP 服务器", "配置一个 mcp 服务",
+                     "把这个 MCP 工具加进来"):
+            with self.subTest(text=text):
+                self.assertIn("mcp", match_skills(text))
 
     def test_unknown_skill_raises_value_error(self):
         with self.assertRaises(ValueError):
@@ -83,10 +91,11 @@ class TestMatchSkills(unittest.TestCase):
 
 
 class TestSkillSummaries(unittest.TestCase):
-    def test_summaries_are_nine_lines_in_order(self):
-        # P8：4 自家 + 4 vendor，共 8 行；2026-11-30 再加 persona，共 9 行。
+    def test_summaries_are_ten_lines_in_order(self):
+        # P8：4 自家 + 4 vendor，共 8 行；2026-11-30 再加 persona，共 9 行；
+        # MCP 客户端阶段再加 mcp，共 10 行。
         lines = skill_summaries().splitlines()
-        self.assertEqual(len(lines), 9)
+        self.assertEqual(len(lines), 10)
         for name, line in zip(SKILL_NAMES, lines):
             self.assertTrue(line.startswith(f"技能：{name}——"), line)
 

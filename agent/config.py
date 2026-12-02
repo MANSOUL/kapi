@@ -72,4 +72,5 @@ TOOLS_DOC = ("可用原语（5 个）：read(path, offset=0, limit=4000) 读本�
              "技能：reminder——按用户说的时间设提醒、改提醒时间；到点后在下次聊天时当面提醒。"
              "技能：persona——用户想换人设、改说话风格时，把新的人设写进 workspace/persona.md，下一轮就按新的人设说话。"
              "技能：webpage——用户让做网页/页面/HTML 时，写一个静态网页文件，并给用户能打开的链接。"
+             "技能：mcp——接外部 MCP 服务器：把服务器写进 workspace/mcp_servers.json，下一轮就能调它的工具。"
              "文件只能读写本租户 workspace 目录内。")

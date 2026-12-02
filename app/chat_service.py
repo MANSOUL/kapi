@@ -107,6 +107,26 @@ class ChatService:
         self.loop_config = loop_config or AgentLoopConfig.from_env()
         self.reminders = ReminderService()
         self._graph_builder = graph_builder or build_graph
+        # （租户，会话）→ 上次建图时看到的 MCP 配置 mtime。
+        # 每轮查一次（一次 stat），变了就丢图重建——改完配置下一轮生效。
+        self._mcp_mtimes: dict = {}
+
+    def _refresh_mcp_graph(self, tenant: str, session_id: str) -> None:
+        """MCP 配置文件变了就丢掉该会话缓存的图。
+
+        图是按会话复用的，建图时才加载 MCP 工具；配置改完不丢图，
+        新服务器的工具永远进不来、删掉的服务器还留在工具列表里。
+        任何失败都不阻塞聊天（最坏就是这轮还用旧图）。
+        """
+        try:
+            from tools.mcp_config import config_mtime
+            mtime = config_mtime(tenant)
+        except Exception:  # noqa: BLE001 - 刷新失败就用旧图
+            return
+        key = (tenant, session_id)
+        if self._mcp_mtimes.get(key) != mtime:
+            self._mcp_mtimes[key] = mtime
+            self.sessions.drop_graph(tenant, session_id)
 
     # -- 主入口 ----------------------------------------------------------
     def chat(self, tenant: str, user_text: str,
@@ -144,6 +164,8 @@ class ChatService:
                 return {"reply": reply_text, "events": [],
                         "session_id": sid}
 
+        # MCP 配置变了就丢图重建（查一次 mtime，失败也不阻塞）。
+        self._refresh_mcp_graph(tenant, sid)
         graph = self.sessions.get_graph(
             tenant, sid, self._graph_builder,
             # 注意：必须每次从 model.client 模块上现读 ChatDeepSeek 再取
@@ -237,6 +259,8 @@ class ChatService:
                        "session_id": sid}
                 return
 
+        # MCP 配置变了就丢图重建（查一次 mtime，失败也不阻塞）。
+        self._refresh_mcp_graph(tenant, sid)
         graph = self.sessions.get_graph(
             tenant, sid, self._graph_builder,
             salt=id(client_mod.ChatDeepSeek))

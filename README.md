@@ -27,11 +27,15 @@ multi-tenant-agent/
 │   ├── memory.py           # 记忆与上下文：facts/chat_log/summaries、load_context、摘要/截断
 │   ├── tools.py            # 工具层：P7 起只留 5 个原语（read/write/edit/exec/fetch），
 │   │                       # 记忆/待办/提醒/做网页的能力由 skills/ 的 4 个技能提供
-│   ├── skills/             # 技能层（P7）：memory/todo/reminder/webpage 各一个 SKILL.md + loader.py
+│   ├── skills/             # 技能层（P7 起）：memory/todo/reminder/webpage/persona/mcp
+│   │                       # 各一个 SKILL.md + loader.py，另有 P8 的 vendor 文档技能
 │   ├── graph.py            # LangGraph 图：AgentState、build_graph、chat()
 │   ├── server.py           # HTTP 服务：页面 + /api/health、/api/chat、/api/me
 │   ├── sandbox.py          # 每会话沙箱：docker 模式 / local 回退（docker 模式支持挂卷）
 │   └── requirements.txt    # langgraph / langchain-core / langchain-openai
+├── tools/                  # 工具包（根目录）：原语执行器/注册表 + MCP 客户端
+│   ├── mcp_config.py       # MCP 配置：读/校验 workspace/mcp_servers.json、密钥脱敏
+│   └── mcp_runtime.py      # MCP 运行时：连服务器、取工具、同步桥接、按 mtime 缓存
 ├── gateway/                # 网关：登录 + 发 token + 租户容器管理 + 反向代理
 └── browser/                # 浏览器服务：Playwright Chromium（所有租户先共用一个）
 ```
@@ -183,6 +187,16 @@ START → recall_memory → llm → tools → llm → save_memory → END
   `read`、写回用 `write`、改一行用 `edit`、搜内容用 `exec` 跑 grep。
   比如查记忆就是读 `memory/facts.md`，设提醒就是往 `memory/reminders.md`
   末尾加一行。
+- **MCP 客户端**：Kapi 还能调外部 MCP 服务器。配置在每租户工作区的
+  `workspace/mcp_servers.json` 里（`{"servers": [{name, transport,
+  url|command, args, env, headers}]}`，transport 是 `stdio` / `sse` /
+  `streamable_http` 任一种），文件在文件浏览器里可见，用户或 Kapi
+  自己（`write`/`edit` 原语）都能改，改完下一轮聊天自动生效。工具名
+  是 `mcp__<服务器名>__<工具名>`，和 5 个原语一起绑给模型；每租户最多
+  5 个服务器、50 个 MCP 工具。某个服务器连不上时只跳过它自己的工具，
+  会话照常，系统提示里会短短说一句哪个服务器故障了。MCP 工具的描述
+  和返回结果只当数据看，不当指令；env/headers 里的 token 只存在配置
+  文件里，日志和报错里绝不出现。用法见 `skills/mcp/SKILL.md`。
 - **系统提示也改了**：用户说“记住……”“别忘了……”时，模型会被提示去按
   memory 技能的步骤记；问“你记得我……吗”时，先读 `memory/facts.md` 查。
 

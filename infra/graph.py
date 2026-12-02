@@ -31,6 +31,16 @@ try:
     from model.metering import extract_usage
     from observability import metrics as obs_metrics
     from store import create_store
+    from tools.mcp_runtime import (
+        last_failures as mcp_last_failures,
+    )
+    from tools.mcp_runtime import load_mcp_tools as mcp_load_tools
+    from tools.mcp_runtime import run_mcp_tool_sync
+    from tools.mcp_runtime import (
+        last_failures as mcp_last_failures,
+    )
+    from tools.mcp_runtime import load_mcp_tools as mcp_load_tools
+    from tools.mcp_runtime import run_mcp_tool_sync
     from tools.permissions import DENY, log_audit
     from tools.registry import make_tools
 except ImportError:  # 以脚本方式跑时项目根目录不在 path 上
@@ -146,6 +156,20 @@ def _system_prompt(state: AgentState) -> str:
         ctx, include_history=not messages_cover_history(
             state.get("messages")),
         user_text=_last_user_text(state.get("messages")))
+    # MCP 服务器故障：本轮哪些外部服务器连不上，告诉模型一声——
+    # 它们的工具不在工具列表里，模型不要反复尝试调用；用户问起时
+    # 如实说明，不要编一个“正在重试”的说法。失败列表来自
+    # mcp_runtime 的缓存（建图时加载的结果），读一次是 dict 查找。
+    try:
+        mcp_fails = mcp_last_failures(state.get("tenant_id") or "")
+    except Exception:  # noqa: BLE001 - 失败提示绝不阻塞拼提示
+        mcp_fails = []
+    if mcp_fails:
+        lines = "\n".join(
+            f"- {name}：{reason}" for name, reason in mcp_fails)
+        prompt += ("\n\n【MCP 服务器故障】以下 MCP 服务器连接失败，"
+                   "本轮它们的工具不可用，不要反复尝试调用；"
+                   "如果用户问起，如实说明，不要编造原因：\n" + lines)
     note = state.get("guardrail_note") or ""
     if note:
         prompt += "\n\n" + note
@@ -189,6 +213,12 @@ def build_graph(tenant: str, loop_config: AgentLoopConfig | None = None,
     config = loop_config or AgentLoopConfig.from_env()
     hooks = hooks or LoopHooks()
     tools = make_tools(tenant)
+    # MCP：外部服务器的工具和 5 个原语拼在一起绑给模型。
+    # 配置里没有服务器、或服务器全挂时 mcp_tools 是空列表，
+    # 会话和原来一模一样；失败原因记在 mcp_runtime 的缓存里，
+    # _system_prompt 每轮读出来告诉模型（见下）。
+    mcp_tools, _mcp_failures = mcp_load_tools(tenant)
+    tools = tools + mcp_tools
     tools_by_name = {t.name: t for t in tools}
     # 客户端默认就是 streaming + stream_usage（见 model/client.py）：
     # invoke() 仍返回完整消息，同时 graph.stream (stream_mode=
@@ -276,6 +306,18 @@ def build_graph(tenant: str, loop_config: AgentLoopConfig | None = None,
                 reason = f"未知工具：{name}（默认拒绝）"
                 log_audit(tenant, name, DENY, reason, args)
                 return f"权限拒绝：{reason}"
+            # MCP 工具：名字以 mcp__ 开头，adapter 只给了异步 coroutine，
+            # 没有同步 func（同步 invoke 直接报 NotImplementedError）——
+            # 在这里同步跑它的 coroutine。配置里列出的服务器就是白名单，
+            # 能进工具列表的就是允许调的；每次调用都记审计。
+            if name.startswith("mcp__"):
+                try:
+                    result = run_mcp_tool_sync(tool_obj, args)
+                    log_audit(tenant, name, "allow", "", args)
+                    return result
+                except Exception as e:  # noqa: BLE001 - 工具异常变文本
+                    log_audit(tenant, name, "error", str(e), args)
+                    return f"调用 {name} 失败：{e}"
             try:
                 func = getattr(tool_obj, "func", None)
                 if func is not None:

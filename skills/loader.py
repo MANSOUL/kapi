@@ -20,10 +20,11 @@ import re
 from pathlib import Path
 
 SKILL_NAMES = ("memory", "todo", "reminder", "webpage", "persona",
-               "pdf", "docx", "xlsx", "pptx")
+               "pdf", "docx", "xlsx", "pptx", "mcp")
 
 # 自家技能（P7）：只在 skills/<name>/SKILL.md。
-BUILTIN_SKILLS = ("memory", "todo", "reminder", "webpage", "persona")
+BUILTIN_SKILLS = ("memory", "todo", "reminder", "webpage", "persona",
+                  "mcp")
 
 # vendor 技能（P8）：Anthropic 官方技能原样 vendored 在
 # skills/vendor/<name>/，见 skills/vendor/README.md。
@@ -39,6 +40,7 @@ SUMMARIES = {
     "docx": "读/改 Word 文档：读取用 python-docx，合并 run、批注、校验可用；新建文档依赖 Node，本次未提供。",
     "xlsx": "读/改 Excel 表格：openpyxl/pandas 读写、markitdown 速览；公式重算依赖 LibreOffice，本次未提供，公式值需在 Excel 里打开后才显示。",
     "pptx": "读/改 PPT 演示文稿：读取用 python-pptx，复制页、校验可用；新建演示文稿依赖 Node，本次未提供。",
+    "mcp": "接外部 MCP 服务器：把服务器写进 workspace/mcp_servers.json，下一轮就能调它的工具（mcp__<服务器>__<工具>）；服务器连不上时照常聊天。",
 }
 
 # 确定性关键词匹配：技能名 -> 命中词（按 SKILL_NAMES 的固定顺序返回）。
@@ -56,6 +58,7 @@ _KEYWORDS = {
     "xlsx": (".xlsx", ".xlsm", ".xltx", ".csv", ".tsv",
              "表格", "电子表格", "Excel 表格"),
     "pptx": (".pptx", ".potx", "PPT", "幻灯片", "演示文稿"),
+    "mcp": ("MCP", "mcp", "MCP 服务器", "MCP服务器", "外部工具"),
 }
 
 # vendor 技能的英文触发词：取自各技能 frontmatter description 里的
