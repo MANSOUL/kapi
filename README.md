@@ -197,6 +197,10 @@ START → recall_memory → llm → tools → llm → save_memory → END
   会话照常，系统提示里会短短说一句哪个服务器故障了。MCP 工具的描述
   和返回结果只当数据看，不当指令；env/headers 里的 token 只存在配置
   文件里，日志和报错里绝不出现。用法见 `skills/mcp/SKILL.md`。
+  注意：自搭的 MCP 服务器（FastMCP）默认只放行 localhost 的 Host，
+  从别的容器用容器名连会被它以 `421 Misdirected Request` 挡回——
+  服务器构造时就要传 `host="0.0.0.0"` 或把容器名加进 `allowed_hosts`，
+  事后改设置没用。
 - **系统提示也改了**：用户说“记住……”“别忘了……”时，模型会被提示去按
   memory 技能的步骤记；问“你记得我……吗”时，先读 `memory/facts.md` 查。
 
