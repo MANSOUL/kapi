@@ -29,6 +29,7 @@ try:
         verify_token,
     )
     from .edge.proxy import proxy_request
+    from .edge.public import serve_public
     from .infra.runtime import (
         _reaper_loop,
         container_name,
@@ -50,6 +51,7 @@ except ImportError:  # 以脚本方式跑 python3 gateway/main.py 时
         verify_token,
     )
     from gateway.edge.proxy import proxy_request
+    from gateway.edge.public import serve_public
     from gateway.infra.runtime import (
         _reaper_loop,
         container_name,
@@ -119,6 +121,8 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         if self.path in ("/", "/index.html"):
             return self._send(200, LOGIN_HTML)
+        if self.path.startswith("/public/"):
+            return serve_public(self, self.path)
         if self.path.startswith("/api/") or self.path.startswith("/files/"):
             return self._proxy()
         return self._send_error(not_found())
@@ -201,6 +205,7 @@ __all__ = [
     "main",
     "proxy_request",
     "reap_idle",
+    "serve_public",
     "token_from",
     "verify_token",
 ]

@@ -405,3 +405,22 @@ pi-agent（badlogic/pi-mono，开源，读了实际仓库结构）。结论出�
   写进配置、上限和故障时的说法。依赖
   `langchain-mcp-adapters==0.3.2` + `mcp==1.30.0`
  （`agent/requirements.txt`）。
+
+## 九、公开静态资源：网关的 /public/*（无需登录）
+
+- **目录**：`gateway/web/public/`，放登录页之外的公开内容（例如
+  圣诞树页 `christmas-tree.html`，自包含静态页，Three.js 已内嵌、
+  零 CDN 引用）。`gateway/Dockerfile` 的 `COPY gateway/ ./gateway/`
+  会把整个目录拷进网关镜像，不用改 Dockerfile。
+- **路由**：`GET /public/*`（`gateway/edge/public.py` 的
+  `serve_public`，`gateway/main.py` 的 `Handler.do_GET` 在 `/`、
+  `/api/*`、`/files/*` 之外分发），无需登录；每次请求现读文件，
+  不缓存。
+- **安全**：相对路径先 URL 解码再拼目录，解析后（符号链接也展开）
+  必须仍在 `web/public/` 内，否则 404（目录穿越、编码穿越都挡）；
+  只放行 `.html/.css/.js/.png/.jpg/.jpeg/.gif/.svg/.ico/.json/.txt`
+  后缀，其它一律 404；请求目录本身也 404，不列目录；按后缀返回
+  正确的 Content-Type（图片不带 `; charset=utf-8`）。
+- **测试**：`tests/integration/test_gateway.py` 的
+  `TestPublicResources`（正常服务、各类 Content-Type、缺失 404、
+  穿越攻击挡截、非法后缀、目录不列出、query 串忽略、登录页仍正常）。

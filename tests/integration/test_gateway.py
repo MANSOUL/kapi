@@ -21,6 +21,7 @@ from tests.helpers import TEST_SECRET, make_token
 from gateway import main as gateway_mod
 from gateway.control import tenants as control_mod
 from gateway.edge import auth as auth_mod
+from gateway.edge import public as public_mod
 from gateway.infra import runtime as runtime_mod
 
 HTML = b"<!DOCTYPE html><html><body>calc</body></html>"
@@ -390,6 +391,96 @@ class TestAdminApi(unittest.TestCase):
             control, host="127.0.0.1", port=0, admin_token=None))
         self.assertIsNone(control_mod.start_admin_server(
             control, host="127.0.0.1", port=0, admin_token=""))
+
+
+class TestPublicResources(unittest.TestCase):
+    """edge/public：GET /public/* 公开静态资源（无需登录）。"""
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory(prefix="mt-test-public-")
+        root = Path(self._tmp.name)
+        self.public_dir = root / "public"
+        self.public_dir.mkdir()
+        (self.public_dir / "tree.html").write_bytes(b"<html>tree</html>")
+        (self.public_dir / "style.css").write_text("body{}", encoding="utf-8")
+        (self.public_dir / "app.js").write_text("1+1", encoding="utf-8")
+        (self.public_dir / "pic.png").write_bytes(PNG)
+        (self.public_dir / "icon.svg").write_text(
+            "<svg></svg>", encoding="utf-8")
+        (self.public_dir / "evil.py").write_text("import os", encoding="utf-8")
+        (self.public_dir / "sub").mkdir()
+        (self.public_dir / "sub" / "a.txt").write_text("a", encoding="utf-8")
+        # public 目录外的“秘密”文件：穿越攻击绝不能读到它。
+        (root / "secret.txt").write_text("TOPSECRET", encoding="utf-8")
+        self._patcher = mock.patch.object(
+            public_mod, "PUBLIC_DIR", self.public_dir)
+        self._patcher.start()
+
+    def tearDown(self):
+        self._patcher.stop()
+        self._tmp.cleanup()
+
+    def _get(self, path):
+        handler = _fake_gateway_handler(path)
+        handler.do_GET()
+        return handler.sent[0]
+
+    def test_serves_html_happy_path(self):
+        code, body, ctype, _ = self._get("/public/tree.html")
+        self.assertEqual(code, 200)
+        self.assertEqual(body, b"<html>tree</html>")
+        self.assertEqual(ctype, "text/html; charset=utf-8")
+
+    def test_content_types(self):
+        cases = [
+            ("/public/style.css", "text/css; charset=utf-8", b"body{}"),
+            ("/public/app.js", "text/javascript; charset=utf-8", b"1+1"),
+            ("/public/pic.png", "image/png", PNG),
+            ("/public/icon.svg", "image/svg+xml", b"<svg></svg>"),
+            ("/public/sub/a.txt", "text/plain; charset=utf-8", b"a"),
+        ]
+        for path, ctype, body in cases:
+            with self.subTest(path=path):
+                code, got, got_ctype, _ = self._get(path)
+                self.assertEqual(code, 200)
+                self.assertEqual(got, body)
+                self.assertEqual(got_ctype, ctype)
+
+    def test_missing_file_404(self):
+        code, _, ctype, _ = self._get("/public/nope.html")
+        self.assertEqual(code, 404)
+        self.assertEqual(ctype, "application/json")
+
+    def test_traversal_blocked(self):
+        for path in ("/public/../secret.txt",
+                     "/public/%2e%2e/secret.txt",
+                     "/public/%2e%2e%2fsecret.txt",
+                     "/public/sub/../../secret.txt"):
+            with self.subTest(path=path):
+                code, body, _, _ = self._get(path)
+                self.assertEqual(code, 404)
+                text = body if isinstance(body, str) else body.decode(
+                    errors="replace")
+                self.assertNotIn("TOPSECRET", text)
+
+    def test_disallowed_extension_404(self):
+        code, _, _, _ = self._get("/public/evil.py")
+        self.assertEqual(code, 404)
+
+    def test_directory_no_listing(self):
+        self.assertEqual(self._get("/public/")[0], 404)
+        self.assertEqual(self._get("/public/sub/")[0], 404)
+        self.assertEqual(self._get("/public/sub")[0], 404)
+
+    def test_query_string_ignored(self):
+        code, body, _, _ = self._get("/public/tree.html?v=2")
+        self.assertEqual(code, 200)
+        self.assertEqual(body, b"<html>tree</html>")
+
+    def test_login_page_still_served(self):
+        code, body, _, _ = self._get("/")
+        self.assertEqual(code, 200)
+        self.assertEqual(body, auth_mod.LOGIN_HTML)
 
 
 if __name__ == "__main__":
