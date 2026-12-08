@@ -19,5 +19,7 @@ RUN apt-get update -qq \
 # 只能 docker exec 进容器调。
 COPY gateway/ ./gateway/
 COPY errors/ ./errors/
+# 前端静态资源（web/），与 agent 镜像共用同一份，/static/ 伺服。
+COPY web/ ./web/
 EXPOSE 8080
 CMD ["python3", "-m", "gateway.main"]

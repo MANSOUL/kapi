@@ -45,6 +45,10 @@ COPY security/ ./security/
 COPY infra/ ./infra/
 # P7 技能层：SKILL.md + loader，供上下文组装按需加载。
 COPY skills/ ./skills/
+# 前端静态资源（web/：vendored Vue/marked/DOMPurify + app.js/css +
+# 头像），agent/server.py 的 /static/ 路由伺服它，聊天页外壳在
+# agent/web/chat.html。网关镜像同样拷一份（gateway/Dockerfile）。
+COPY web/ ./web/
 # 让 `python3 agent/app.py` 脚本模式也能 import 顶层包（否则 sys.path
 # 只有 agent/ 目录，`import domain` 会失败）。
 ENV PYTHONPATH=/app

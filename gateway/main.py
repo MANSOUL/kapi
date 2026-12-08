@@ -30,6 +30,7 @@ try:
     )
     from .edge.proxy import proxy_request
     from .edge.public import serve_public
+    from .edge.static import serve_static
     from .infra.runtime import (
         _reaper_loop,
         container_name,
@@ -52,6 +53,7 @@ except ImportError:  # 以脚本方式跑 python3 gateway/main.py 时
     )
     from gateway.edge.proxy import proxy_request
     from gateway.edge.public import serve_public
+    from gateway.edge.static import serve_static
     from gateway.infra.runtime import (
         _reaper_loop,
         container_name,
@@ -123,6 +125,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(200, LOGIN_HTML)
         if self.path.startswith("/public/"):
             return serve_public(self, self.path)
+        if self.path.startswith("/static/"):
+            return serve_static(self, self.path)
         if self.path.startswith("/api/") or self.path.startswith("/files/"):
             return self._proxy()
         return self._send_error(not_found())

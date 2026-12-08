@@ -86,10 +86,14 @@ class TestTransportHttp(unittest.TestCase):
         page = (Path(server_mod.__file__).parent / "web" / "chat.html"
                 ).read_text(encoding="utf-8")
         self.assertIn("<title>Kapi</title>", page)
-        self.assertIn("linkify", page)
-        self.assertIn("[/]files[/]", page)
         self.assertIn('id="q"', page)
-        self.assertIn("d.error.message", page)
+        # 2026-12-08 起界面逻辑在共用 web/app.js（外壳只加载它）：
+        # /files/ 补链、错误结构读取都在那里，意图不变。
+        root = Path(server_mod.__file__).resolve().parents[1]
+        app_js = (root / "web" / "app.js").read_text(encoding="utf-8")
+        self.assertIn("/static/app.js", page)
+        self.assertIn("/files/", app_js)
+        self.assertIn("d.error && d.error.message", app_js)
         # 内嵌 HTML 字符串已消失：server.py 里不再有 PAGE = ...
         server_src = Path(server_mod.__file__).read_text(encoding="utf-8")
         self.assertNotIn("PAGE =", server_src)
@@ -98,10 +102,12 @@ class TestTransportHttp(unittest.TestCase):
         page = (Path(gateway_mod.__file__).parent / "web" / "login.html"
                 ).read_text(encoding="utf-8")
         self.assertIn("<title>登录 · Kapi</title>", page)
-        self.assertIn("linkify", page)
-        self.assertIn("[/]files[/]", page)
-        self.assertIn("mt_token", page)
-        self.assertIn("d.error.message", page)
+        root = Path(gateway_mod.__file__).resolve().parents[1]
+        app_js = (root / "web" / "app.js").read_text(encoding="utf-8")
+        self.assertIn("/static/app.js", page)
+        self.assertIn("/files/", app_js)
+        self.assertIn("mt_token", app_js)
+        self.assertIn("d.error && d.error.message", app_js)
         gateway_src = Path(gateway_mod.__file__).read_text(encoding="utf-8")
         self.assertNotIn("LOGIN_PAGE =", gateway_src)
 

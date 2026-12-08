@@ -207,11 +207,15 @@ class TestPagesShowUsage(unittest.TestCase):
     def test_both_pages_render_usage(self):
         from pathlib import Path
         root = Path(__file__).resolve().parents[2]
+        # 2026-12-08 起两页共用 web/app.js，用量行渲染在共用代码里，
+        # 外壳只负责加载它。
+        app_js = (root / "web" / "app.js").read_text(encoding="utf-8")
+        self.assertIn("usageText", app_js)
+        self.assertIn("Token：输入", app_js)
         for rel in ("agent/web/chat.html", "gateway/web/login.html"):
             html = (root / rel).read_text(encoding="utf-8")
-            self.assertIn("usageText", html, rel)
-            self.assertIn("showUsage", html, rel)
-            self.assertIn("Token：输入", html, rel)
+            self.assertIn("/static/app.js", html, rel)
+            self.assertIn("usageText(m.usage)", html, rel)
 
 
 if __name__ == "__main__":

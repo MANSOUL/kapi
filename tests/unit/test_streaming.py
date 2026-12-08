@@ -131,6 +131,37 @@ class TestChatStream(_StreamCase):
         self.assertEqual(done["reply"], "你好呀")
         self.assertEqual(done["session_id"], "default")
 
+    def test_internal_summary_call_never_leaks(self):
+        # 回归（2026-12-08）：recall_memory 节点内记忆压缩的摘要
+        # llm.invoke 也被 LangGraph messages 流捕获。它的 reasoning
+        # 不能进思考面板、摘要文本不能进正文/reply、用量不能重复计；
+        # 只有 llm / final_llm 节点的输出可以转发。
+        summary_chunk = _FakeChunk("事实：MCP 检查 probe 正常",
+                                   reasoning="把对话浓缩成200字要点…")
+        summary_chunk.usage_metadata = {
+            "input_tokens": 999, "output_tokens": 999,
+            "total_tokens": 1998}
+        items = [
+            ("messages", (summary_chunk,
+                          {"langgraph_node": "recall_memory"})),
+            ("updates", {"recall_memory": {"due_notifications": []}}),
+            ("messages", (_FakeChunk("", reasoning="想想怎么答"),
+                          {"langgraph_node": "llm"})),
+            ("messages", (_FakeChunk("龙场悟道是…"),
+                          {"langgraph_node": "final_llm"})),
+            ("updates", {"save_memory": {}}),
+        ]
+        service = self._service_with(_FakeGraph(items))
+        events = list(service.chat_stream("demo", "王阳明龙场悟道"))
+        blob = json.dumps(events, ensure_ascii=False)
+        self.assertNotIn("浓缩成200字", blob)
+        self.assertNotIn("MCP 检查", blob)
+        self.assertNotIn("999", blob)
+        reasoning = [e["text"] for e in events if e["type"] == "reasoning"]
+        self.assertEqual(reasoning, ["想想怎么答"])
+        done = events[-1]
+        self.assertEqual(done["reply"], "龙场悟道是…")
+
     def test_tool_events_live(self):
         ai = AIMessage(content="", tool_calls=[{
             "id": "call-1", "name": "remember_fact",
@@ -285,16 +316,14 @@ class TestBothPagesStream(unittest.TestCase):
     login.html（用户实际是在登录页里聊天，2026-11-27 实测发现
     login.html 还调老接口——这个测试就是防它再漏掉）。"""
 
-    def test_chat_html_uses_stream(self):
+    def test_both_pages_use_stream(self):
+        # 2026-12-08 起两页共用 web/app.js，外壳只加载它；
+        # 流式与思考过程在共用代码里，两页天然一致。
         from pathlib import Path
-        html = (Path(__file__).resolve().parents[2] / "agent" / "web"
-                / "chat.html").read_text(encoding="utf-8")
-        self.assertIn("/api/chat/stream", html)
-        self.assertIn("思考过程", html)
-
-    def test_login_html_uses_stream(self):
-        from pathlib import Path
-        html = (Path(__file__).resolve().parents[2] / "gateway" / "web"
-                / "login.html").read_text(encoding="utf-8")
-        self.assertIn("/api/chat/stream", html)
-        self.assertIn("思考过程", html)
+        root = Path(__file__).resolve().parents[2]
+        app_js = (root / "web" / "app.js").read_text(encoding="utf-8")
+        self.assertIn("/api/chat/stream", app_js)
+        for shell in ("agent/web/chat.html", "gateway/web/login.html"):
+            html = (root / shell).read_text(encoding="utf-8")
+            self.assertIn("/static/app.js", html, shell)
+            self.assertIn("思考过程", html, shell)

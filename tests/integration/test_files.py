@@ -268,16 +268,20 @@ class TestGatewayFiles(unittest.TestCase):
         # P1：聊天页已从 server_mod.PAGE 字符串拆成 agent/web/chat.html，
         # 断言改成读静态文件，意图不变（页面里有 linkify 且能链 /files/ 链接）。
         from pathlib import Path
-        page = (Path(server_mod.__file__).parent / "web" / "chat.html"
-                ).read_text(encoding="utf-8")
-        self.assertIn("linkify", page)
-        self.assertIn("[/]files[/]", page)
+        # 2026-12-08 起两页共用 web/app.js：裸 /files/ 链接在
+        # renderMarkdown 里补成 Markdown 链接，意图不变。
+        root = Path(server_mod.__file__).resolve().parents[1]
+        app_js = (root / "web" / "app.js").read_text(encoding="utf-8")
+        self.assertIn("/files/", app_js)
+        self.assertIn("renderMarkdown", app_js)
 
     def test_gateway_page_linkifies_files_links(self):
         # P1：登录页已从 gateway_mod.LOGIN_PAGE 字符串拆成
         # gateway/web/login.html，断言改成读静态文件，意图不变。
         from pathlib import Path
+        root = Path(gateway_mod.__file__).resolve().parents[1]
+        app_js = (root / "web" / "app.js").read_text(encoding="utf-8")
+        self.assertIn("/files/", app_js)
         page = (Path(gateway_mod.__file__).parent / "web" / "login.html"
                 ).read_text(encoding="utf-8")
-        self.assertIn("linkify", page)
-        self.assertIn("[/]files[/]", page)
+        self.assertIn("/static/app.js", page)

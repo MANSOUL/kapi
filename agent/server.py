@@ -82,6 +82,46 @@ def _load_chat_page() -> str:
 
 CHAT_HTML = _load_chat_page()
 
+# 前端静态资源（web/：Vue/marked/DOMPurify vendored 库 + app.js/css
+# + 头像），与网关 gateway/edge/static.py 同逻辑——两边镜像拷的
+# 东西不同没法共用模块，改一边记得同步另一边。无需登录（聊天页
+# 本身就要加载），路径穿越与后缀白名单照 public 的标准。
+STATIC_DIR = Path(__file__).resolve().parent.parent / "web"
+_STATIC_TYPES = {
+    ".html": "text/html; charset=utf-8",
+    ".css": "text/css; charset=utf-8",
+    ".js": "text/javascript; charset=utf-8",
+    ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg",
+    ".gif": "image/gif", ".svg": "image/svg+xml", ".webp": "image/webp",
+    ".ico": "image/x-icon", ".json": "application/json",
+    ".txt": "text/plain; charset=utf-8",
+    ".md": "text/markdown; charset=utf-8",
+}
+
+
+def serve_static(handler, path: str) -> bool:
+    """处理 GET /static/* → web/ 内的文件；不合法一律 404。"""
+    from urllib.parse import unquote
+    rel = unquote(urlparse(path).path[len("/static/"):]).lstrip("/")
+    target = None
+    if rel and not rel.endswith("/"):
+        candidate = (STATIC_DIR / rel).resolve()
+        try:
+            candidate.relative_to(STATIC_DIR.resolve())
+        except ValueError:
+            candidate = None
+        if (candidate is not None
+                and candidate.suffix.lower() in _STATIC_TYPES
+                and candidate.is_file()):
+            target = candidate
+    if target is None:
+        handler._send_error(not_found())
+        return True
+    handler._send(200, target.read_bytes(),
+                  _STATIC_TYPES[target.suffix.lower()],
+                  {"Cache-Control": "public, max-age=3600"})
+    return True
+
 
 def _reminder_tenants():
     """调度器要扫的租户：单租户容器只扫自己；否则扫 DATA_DIR 下所有租户目录。"""
@@ -125,11 +165,14 @@ class Handler(BaseHTTPRequestHandler):
         self._tenant = ""
         obs_metrics.inc(obs_metrics.REQUESTS)
 
-    def _send(self, code, body, ctype="text/html; charset=utf-8"):
+    def _send(self, code, body, ctype="text/html; charset=utf-8",
+              extra=None):
         data = body.encode() if isinstance(body, str) else body
         self.send_response(code)
         self.send_header("Content-Type", ctype)
         self.send_header("Content-Length", str(len(data)))
+        for k, v in (extra or {}).items():
+            self.send_header(k, v)
         self.end_headers()
         self.wfile.write(data)
         if code >= 400:
@@ -221,6 +264,8 @@ class Handler(BaseHTTPRequestHandler):
                 self._send(200, json.dumps(
                     {"files": list_workspace(tenant)}, ensure_ascii=False),
                     "application/json")
+        elif path.startswith("/static/"):
+            serve_static(self, path)
         elif path.startswith("/files/"):
             tenant = self._need_tenant()
             if tenant:

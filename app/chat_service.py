@@ -278,7 +278,16 @@ class ChatService:
                      "guardrail_note": note},
                     self.loop_config, thread_id=sid):
                 if mode == "messages":
-                    chunk, _meta = payload
+                    chunk, meta = payload
+                    # 只转发 llm / final_llm 两个节点的输出。图内还有
+                    # 内部 LLM 调用（recall_memory 里记忆压缩的摘要
+                    # llm.invoke），LangGraph 的 messages 流同样会捕获
+                    # 它的逐 token 输出；不按节点过滤，摘要的思考会进
+                    # 思考面板、摘要文本会拼进回答正文并被存档，用量
+                    # 也会重复计（2026-12-08 线上泄漏，见回归测试）。
+                    node = (meta or {}).get("langgraph_node")
+                    if node not in ("llm", "final_llm"):
+                        continue
                     # 每轮的最后一个 chunk 带那轮的真实用量
                     # （stream_usage=True），收到就攒起来，结束时
                     # 加总成一轮的用量发 usage 事件。

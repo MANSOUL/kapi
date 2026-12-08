@@ -1,15 +1,18 @@
-"""前端改版（2026-11-27）：新聊天界面 + Markdown + 刷新免登录。
+"""前端改版（2026-12-08）：Vue 3 + marked + DOMPurify，居中窄栏，
+文件两栏，新头像。
 
-验收（只读页面源码和服务端源码，不启动浏览器）：
-- 两页都有无依赖的 renderMarkdown：标题/粗体/代码块/列表/表格/
-  引用/链接/裸链接，且先转义 HTML（XSS 防护在代码块正则之前）。
-- 两页都是新界面：气泡（msg me / msg ai）、深色模式、流式聊天、
-  思考过程、用量行。
-- 登录页：刷新后靠 cookie + GET /api/me 恢复（不再读/存 JS token，
-  不用 Bearer 头）；退出清 cookie；登录表单还在。
-- agent 页：没有登录表单，靠 cookie 认身份，401 提示走网关登录。
-- 服务端：网关 Set-Cookie 带 Max-Age=43200（12 小时）；
-  agent 的 get_tenant 也认 mt_token cookie。
+验收（只读源码，不启动浏览器；视觉与端到端另行实测）：
+- 两页共用同一份前端代码（web/app.js + app.css），外壳只靠
+  data-mode 区分；不再两份 UI 重复维护。
+- 框架库 vendored 在 web/vendor/ 本地伺服，页面不引用任何外网 CDN
+  （服务器在大陆，CDN 不可靠；部署不依赖服务器构建）。
+- Markdown 走 marked + DOMPurify.sanitize（XSS 防护不退步）。
+- 聊天居中窄栏（--col:780px），用户气泡右对齐、助手无气泡，
+  深色模式、思考过程折叠、用量行、流式、历史恢复都在。
+- 文件浏览器两栏（左导航右预览），窄屏堆叠。
+- 登录页：cookie + GET /api/me 恢复，不读/存 JS token，退出清
+  cookie；agent 页没有登录表单，401 提示走网关。
+- 服务端：两边都有 /static/ 路由，网关 cookie Max-Age=43200。
 """
 import unittest
 from pathlib import Path
@@ -17,106 +20,91 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 CHAT = (ROOT / "agent" / "web" / "chat.html").read_text(encoding="utf-8")
 LOGIN = (ROOT / "gateway" / "web" / "login.html").read_text(encoding="utf-8")
+APP_JS = (ROOT / "web" / "app.js").read_text(encoding="utf-8")
+APP_CSS = (ROOT / "web" / "app.css").read_text(encoding="utf-8")
 
 
-class TestMarkdownRenderer(unittest.TestCase):
-    def test_both_pages_have_renderer(self):
+class TestSharedFrontend(unittest.TestCase):
+    def test_both_shells_load_same_app(self):
         for page in (CHAT, LOGIN):
-            self.assertIn("function renderMarkdown", page)
-            self.assertIn("function linkify", page)
-            self.assertIn("[/]files[/]", page)
-            # 先转义再渲染：esc 定义在 renderMarkdown 之前使用
-            self.assertLess(page.index("function esc"),
-                            page.index("function renderMarkdown"))
-            self.assertIn("```", page)
-            self.assertIn("<table>", page)
-            self.assertIn("<blockquote>", page)
-            self.assertIn("<strong>", page)
+            self.assertIn("/static/app.js", page)
+            self.assertIn("/static/app.css", page)
+            self.assertIn("/static/vendor/vue.global.prod.js", page)
+            self.assertIn("/static/vendor/marked.umd.js", page)
+            self.assertIn("/static/vendor/purify.min.js", page)
+            self.assertIn("/static/assets/avatar.webp", page)
+            self.assertIn("favicon", page)
+        self.assertIn('data-mode="gateway"', LOGIN)
+        self.assertIn('data-mode="agent"', CHAT)
 
-    def test_no_external_markdown_dependency(self):
-        for page in (CHAT, LOGIN):
-            self.assertNotIn("marked", page)
+    def test_no_external_cdn(self):
+        for page in (CHAT, LOGIN, APP_JS):
             self.assertNotIn("cdn.jsdelivr", page)
             self.assertNotIn("unpkg.com", page)
+            self.assertNotIn("https://cdn", page)
+
+    def test_vendor_libs_present(self):
+        for name in ("vue.global.prod.js", "marked.umd.js",
+                     "purify.min.js"):
+            f = ROOT / "web" / "vendor" / name
+            self.assertTrue(f.is_file(), name)
+            self.assertGreater(f.stat().st_size, 10000, name)
+        self.assertTrue((ROOT / "web" / "assets" / "avatar.webp").is_file())
+        self.assertTrue((ROOT / "web" / "assets" / "favicon.png").is_file())
+
+    def test_markdown_sanitized(self):
+        self.assertIn("marked.parse", APP_JS)
+        self.assertIn("DOMPurify.sanitize", APP_JS)
+        self.assertIn("/files/", APP_JS)  # 裸相对链接补链
 
 
-class TestNewChatUi(unittest.TestCase):
-    def test_bubbles_and_dark_mode(self):
-        for page in (CHAT, LOGIN):
-            self.assertIn("msg me", page)
-            self.assertIn("msg ai", page)
-            self.assertIn("prefers-color-scheme: dark", page)
-            self.assertIn("思考过程", page)
-            self.assertIn("/api/chat/stream", page)
-            self.assertIn("function usageText", page)
-            self.assertIn("function showUsage", page)
-            self.assertIn("Token：输入", page)
-            self.assertIn('id="q"', page)
+class TestChatUi(unittest.TestCase):
+    def test_centered_column_and_bubbles(self):
+        self.assertIn("--col:780px", APP_CSS)
+        self.assertIn("max-width:var(--col)", APP_CSS)
+        self.assertIn(".msg.me", APP_CSS)
+        self.assertIn("align-self:flex-end", APP_CSS)
+        self.assertIn("prefers-color-scheme: dark", APP_CSS)
+        self.assertIn("scrollbar-width:none", APP_CSS)
 
+    def test_streaming_thinking_usage(self):
+        self.assertIn("/api/chat/stream", APP_JS)
+        self.assertIn("思考过程", LOGIN)
+        self.assertIn("usageText", APP_JS)
+        self.assertIn("Token：输入", APP_JS)
+        self.assertIn('id="q"', LOGIN)
+        # reasoning 按 token 累积成一段，不一行一个字
+        self.assertIn("msg.reasoning += ev.text", APP_JS)
+        # 思考过程默认折叠（details 不带 open）
+        self.assertIn('<details class="think"', LOGIN)
+        self.assertNotIn('<details class="think" open>', LOGIN)
 
-class TestReasoningCoalesced(unittest.TestCase):
-    """思考过程：reasoning 按 token 流，不能每个 chunk 一行。
-
-    回归（2026-11-27）：之前每个 reasoning chunk 都新建一个 div，
-    一句话被拆成几十行单字，特别占地方。现在所有 reasoning 文本
-    追加进同一个 div，成一段话；status/tool_call 等离散阶段仍各占一行。
-    """
-    def test_reasoning_appended_to_one_element(self):
-        for page in (CHAT, LOGIN):
-            self.assertIn("thinkReasoning", page)
-            self.assertIn("reasonEl", page)
-            self.assertNotIn("thinkLine(tlog, '💭 '+ev.text)", page)
-
-    def test_stage_lines_still_separate(self):
-        for page in (CHAT, LOGIN):
-            self.assertIn("thinkLine(tlog, ev.text||ev.stage)", page)
-            self.assertIn("thinkLine(tlog, '🔧 调用工具 '", page)
-
-
-class TestThinkingCollapsed(unittest.TestCase):
-    """思考过程默认折叠（2026-11-30）：工具调用、权限拒绝、exec 输出
-    这些施工记录不能默认摊开占地方，想看再点“思考过程”展开。
-
-    回归：模板里曾经带 open，生成时整段摊开；现在去掉 open，生成
-    时也折着；回答完成后 finish() 本来就会关，保留。
-    """
-    def test_thinking_starts_collapsed(self):
-        for page in (CHAT, LOGIN):
-            self.assertIn(
-                '<details class="think"><summary>思考过程</summary>',
-                page)
-            self.assertNotIn('<details class="think" open>', page)
-
-    def test_finish_still_closes_thinking(self):
-        for page in (CHAT, LOGIN):
-            self.assertIn("thinking.open=false", page)
+    def test_textarea_autogrow(self):
+        self.assertIn('<textarea id="q"', LOGIN)
+        self.assertIn("autogrow", APP_JS)
+        self.assertIn("Shift+Enter", LOGIN)
 
 
 class TestSessionRestore(unittest.TestCase):
-    def test_login_page_restores_from_cookie(self):
-        # 刷新后：问一句 /api/me，认得出就进聊天；JS 不读不存 token。
-        self.assertIn("fetch('/api/me')", LOGIN)
-        self.assertIn("function restore", LOGIN)
-        self.assertIn("DOMContentLoaded", LOGIN)
-        self.assertIn("function logout", LOGIN)
-        self.assertIn("max-age=0", LOGIN)
-        self.assertNotIn("Bearer", LOGIN)
-        # 不用 localStorage 存身份：只禁 API 调用（localStorage./[），
-        # 注释里提一句“不是 localStorage”不算用（历史恢复的说明文案）。
-        self.assertNotIn("localStorage.", LOGIN)
-        self.assertNotIn("localStorage[", LOGIN)
-        # 登录表单还在
+    def test_login_restores_from_cookie(self):
+        self.assertIn("fetch('/api/me')", APP_JS)
+        self.assertIn("restore", APP_JS)
+        self.assertIn("max-age=0", APP_JS)
+        self.assertNotIn("Bearer", APP_JS)
+        self.assertNotIn("localStorage.", APP_JS)
+        self.assertNotIn("localStorage[", APP_JS)
         self.assertIn('id="u"', LOGIN)
         self.assertIn('id="p"', LOGIN)
+        self.assertIn("退出登录", LOGIN)
 
-    def test_agent_page_has_no_login_form(self):
-        self.assertNotIn('id="u"', CHAT)
-        self.assertNotIn("/api/login", CHAT)
+    def test_agent_mode_no_login_form(self):
+        # 同一份代码靠 mode 区分：agent 模式初始进聊天、401 提示走网关
+        self.assertIn("MODE === 'agent'", APP_JS)
+        self.assertIn("请先通过网关", APP_JS)
         self.assertNotIn("Bearer", CHAT)
-        self.assertIn("401", CHAT)
 
 
-class TestServerSideCookie(unittest.TestCase):
+class TestServerSide(unittest.TestCase):
     def test_gateway_cookie_has_max_age(self):
         main = (ROOT / "gateway" / "main.py").read_text(encoding="utf-8")
         self.assertIn("Max-Age=43200", main)
@@ -126,75 +114,38 @@ class TestServerSideCookie(unittest.TestCase):
         self.assertIn('part.startswith("mt_token=")', tenant)
         self.assertIn("verify_token", tenant)
 
-
-class TestChatHistory(unittest.TestCase):
-    """刷新后历史还在（2026-11-30）：两页进页都拉 /api/history 恢复气泡。
-
-    两页都是聊天入口：agent 页（直连）和网关登录页（:8080，用户实际
-    用的那页）各有一份聊天 UI，历史恢复两边都要有，漏一处就是修了
-    个寂寞——2026-11-30 第一版只改了 agent 页，线上验证才发现。
-    """
-
-    def test_both_pages_load_history(self):
-        for page in (CHAT, LOGIN):
-            self.assertIn("/api/history", page)
-            self.assertIn("loadHistory", page)
-            self.assertIn("function addHistoryBubble", page)
-            # 历史只恢复文本气泡：没有思考过程和用量行（chat_log 只存文本）
-            self.assertIn("不是 localStorage", page)
-
-    def test_login_page_loads_history_on_show_chat(self):
-        self.assertIn("loadHistory();", LOGIN)
-
-    def test_server_has_history_route(self):
+    def test_static_routes_both_sides(self):
+        main = (ROOT / "gateway" / "main.py").read_text(encoding="utf-8")
+        self.assertIn('"/static/"', main)
         server = (ROOT / "agent" / "server.py").read_text(encoding="utf-8")
+        self.assertIn('"/static/"', server)
         self.assertIn('"/api/history"', server)
-        self.assertIn("get_history", server)
+        # 两个镜像都要拷 web/，否则 /static/ 在容器里 404
+        for df in ("Dockerfile", "gateway/Dockerfile"):
+            self.assertIn("COPY web/ ./web/",
+                          (ROOT / df).read_text(encoding="utf-8"), df)
 
 
-class TestChatBeautify(unittest.TestCase):
-    """前端美化（2026-11-30）：去 header、悬浮头像、隐藏滚动条、
-    全屏、自适应输入框。两页都要有。"""
+class TestHistoryAndFiles(unittest.TestCase):
+    def test_history_restore(self):
+        self.assertIn("/api/history", APP_JS)
+        self.assertIn("loadHistory", APP_JS)
+        self.assertIn("不是 localStorage", APP_JS)
 
-    def test_no_header_fullscreen_no_scrollbar(self):
-        for page in (CHAT, LOGIN):
-            self.assertNotIn("<header", page)
-            self.assertNotIn("max-width:780px", page)
-            self.assertIn("scrollbar-width:none", page)
-            self.assertIn("::-webkit-scrollbar{display:none}", page)
-
-    def test_avatar_present(self):
-        for page in (CHAT, LOGIN):
-            self.assertIn('class="avatar"', page)
-            self.assertIn("AVATAR_SVG", page)
-            self.assertIn("mini-avatar", page)
-
-    def test_textarea_autogrow(self):
-        for page in (CHAT, LOGIN):
-            self.assertIn('<textarea id="q"', page)
-            self.assertIn("function autogrow", page)
-            self.assertIn("Shift+Enter", page)
-            self.assertNotIn('<input id="q"', page)
-
-    def test_login_menu_keeps_logout(self):
-        # header 没了，退出收进头像菜单：用户名和退出按钮还在。
-        self.assertIn('id="menu"', LOGIN)
-        self.assertIn('id="who"', LOGIN)
-        self.assertIn("toggleMenu", LOGIN)
-        self.assertIn("logout()", LOGIN)
-
-
-class TestFileBrowser(unittest.TestCase):
-    """工作区文件浏览器（2026-11-30）：两页都有文件按钮和抽屉。"""
-
-    def test_file_browser_ui(self):
-        for page in (CHAT, LOGIN):
-            self.assertIn('id="filesBtn"', page)
-            self.assertIn('id="filesPanel"', page)
-            self.assertIn("toggleFiles", page)
-            self.assertIn("loadFiles", page)
-            self.assertIn("/api/files", page)
-            self.assertIn("filesCount", page)
+    def test_file_browser_two_columns(self):
+        self.assertIn('id="filesBtn"', LOGIN)
+        self.assertIn('id="filesPanel"', LOGIN)
+        self.assertIn("toggleFiles", APP_JS)
+        self.assertIn("loadFiles", APP_JS)
+        self.assertIn("/api/files", APP_JS)
+        self.assertIn("filesCount", APP_JS)
+        # 两栏布局 + 窄屏堆叠
+        self.assertIn("grid-template-columns:308px 1fr", APP_CSS)
+        self.assertIn("@media (max-width:720px)", APP_CSS)
+        # 预览：图片 / Markdown / 文本 / 二进制兜底 + 下载
+        self.assertIn("preview.kind === 'image'", LOGIN)
+        self.assertIn("preview.kind === 'markdown'", LOGIN)
+        self.assertIn("download", LOGIN)
 
 
 if __name__ == "__main__":
