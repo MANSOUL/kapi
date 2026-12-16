@@ -13,11 +13,103 @@
   marked.setOptions({ gfm: true, breaks: true });
 
   function renderMarkdown(src) {
+    var math = [];
+    var code = [];
+
+    function addMath(tex, displayMode) {
+      var index = math.length;
+      math.push({ tex: tex, displayMode: displayMode });
+      return displayMode
+        ? '<div class="kapi-math-block kapi-math-placeholder-' + index + '"></div>'
+        : '<span class="kapi-math-inline kapi-math-placeholder-' + index + '"></span>';
+    }
+
+    function escapeHtml(value) {
+      return String(value)
+        .replace(/&/g, '&amp;').replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+    }
+
+    function addCode(value, block) {
+      var index = code.length;
+      code.push({ value: value, block: block });
+      return block
+        ? '<div class="kapi-code-block kapi-code-placeholder-' + index + '"></div>'
+        : '<code class="kapi-code-inline kapi-code-placeholder-' + index + '"></code>';
+    }
+
+    var text = String(src || '');
+
+    // 代码里的美元符号不应被识别为公式。
+    text = text.replace(/(?:```|~~~)[^\n]*\n[\s\S]*?(?:```|~~~)/g, function (match) {
+      var newline = match.indexOf('\n');
+      var opener = newline >= 0 ? match.slice(0, newline) : '';
+      var language = opener.replace(/^[`~]+/, '').trim();
+      var closing = newline >= 0 ? match.slice(newline + 1).replace(/(?:```|~~~)\s*$/, '') : '';
+      return addCode(JSON.stringify({ language: language, value: closing }), true);
+    });
+    text = text.replace(/`[^`\n]*`/g, function (match) {
+      return addCode(match.slice(1, -1), false);
+    });
+
+    // 先保护公式，避免 marked 将下划线、花括号和反斜杠改成 Markdown。
+    text = text.replace(/\\\[([\s\S]*?)\\\]|\$\$([\s\S]*?)\$\$/g, function (match, bracket, dollars) {
+      return addMath(bracket !== undefined ? bracket : dollars, true);
+    });
+    text = text.replace(/\\\(([\s\S]*?)\\\)|(^|[^\\$])\$((?:\\.|[^$\n])+?)\$(?!\$)/gm,
+      function (match, parens, prefix, dollars) {
+        if (parens !== undefined) return addMath(parens, false);
+        return (prefix || '') + addMath(dollars, false);
+      });
+
     // 裸 /files/ 相对链接 marked 不会自动链接，先补成 Markdown 链接
     // （代码块里的也会被补，属可接受的小瑕疵，链接本身无害）。
-    var text = String(src || '').replace(
+    text = text.replace(
       /(?<![\w(\[])(\/files\/[^\s<>"'，。；：、）】]+)/g, '[$1]($1)');
     var html = DOMPurify.sanitize(marked.parse(text));
+
+    if (code.length) {
+      html = html.replace(
+        /<(div|code) class="kapi-code-(block|inline) kapi-code-placeholder-(\d+)"><\/\1>/g,
+        function (match, tag, kind, index) {
+          var item = code[Number(index)];
+          if (!item) return '';
+          if (!item.block) return '<code>' + escapeHtml(item.value) + '</code>';
+          try {
+            var fenced = JSON.parse(item.value);
+            var language = /^[a-z0-9_+-]+$/i.test(fenced.language)
+              ? ' class="language-' + fenced.language + '"' : '';
+            return '<pre><code' + language + '>' + escapeHtml(fenced.value) + '</code></pre>';
+          } catch (error) {
+            return '<pre><code>' + escapeHtml(item.value) + '</code></pre>';
+          }
+        });
+    }
+
+    if (typeof katex !== 'undefined' && math.length) {
+      html = html.replace(
+        /<(span|div) class="kapi-math-(inline|block) kapi-math-placeholder-(\d+)"><\/\1>/g,
+        function (match, tag, kind, index) {
+          var item = math[Number(index)];
+          if (!item) return '';
+          try {
+            return katex.renderToString(item.tex, {
+              displayMode: item.displayMode,
+              throwOnError: false,
+              strict: false,
+              trust: false,
+              output: 'htmlAndMathml'
+            });
+          } catch (error) {
+            var fallback = String(item.tex)
+              .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+            return item.displayMode
+              ? '<div class="kapi-math-error">' + fallback + '</div>'
+              : '<span class="kapi-math-error">' + fallback + '</span>';
+          }
+        });
+    }
+
     return html.replace(/<a href=/g, '<a target="_blank" rel="noopener" href=');
   }
 

@@ -117,6 +117,9 @@ a{color:var(--accent)}
 .answer th{background:var(--surface-2)}
 .answer hr{border:0;border-top:1px solid var(--border);margin:18px 0}
 .answer img{max-width:100%;border-radius:12px}
+.answer .katex-display{margin:12px 0;overflow-x:auto;overflow-y:hidden}
+.answer .kapi-math-inline{white-space:nowrap}
+.answer .kapi-math-error{color:#b42318;white-space:pre-wrap}
 .think{font-size:13px;color:var(--muted);margin-bottom:10px;background:var(--surface-2);
   border:1px solid var(--border);border-radius:14px;padding:9px 14px}
 .think summary{cursor:pointer;font-weight:600;list-style:none;display:flex;align-items:center;gap:7px}

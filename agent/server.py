@@ -96,6 +96,9 @@ _STATIC_TYPES = {
     ".ico": "image/x-icon", ".json": "application/json",
     ".txt": "text/plain; charset=utf-8",
     ".md": "text/markdown; charset=utf-8",
+    ".woff": "font/woff",
+    ".woff2": "font/woff2",
+    ".ttf": "font/ttf",
 }
 
 
