@@ -71,9 +71,15 @@ def proxy_request(handler, tenant: str, ensure_fn=None) -> None:
             if ctype.startswith("text/event-stream") and hasattr(
                     handler, "_send_stream_start"):
                 handler._send_stream_start(resp.status, ctype)
+                # 必须用 read1 读「当前已经到达的字节」：resp.read(n) 对
+                # chunked 响应会一直等到攒够 n 字节或流结束才返回，把
+                # approval_request / token 等 SSE 事件全憋到整轮结束，
+                # 前端就会在超时后才看到授权弹窗（2026-12-17 实测）。
+                # 没实现 read1 的假响应（测试）退回 read。
+                reader = getattr(resp, "read1", None) or resp.read
                 try:
                     while True:
-                        chunk = resp.read(4096)
+                        chunk = reader(4096)
                         if not chunk:
                             break
                         handler._send_stream_chunk(chunk)

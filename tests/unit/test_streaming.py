@@ -287,6 +287,51 @@ class TestGatewayProxyStreaming(unittest.TestCase):
         self.assertTrue(handler.stream_ended)
         self.assertIsNone(handler.sent)
 
+    def test_sse_uses_read1_so_events_are_not_buffered_until_eof(self):
+        """回归（2026-12-17）：SSE 读上游必须用 read1。
+
+        resp.read(4096) 在 chunked 响应上会阻塞到攒够 4096 字节或流结束，
+        导致 approval_request 弹窗要等整轮回复结束（甚至超时）才出现。
+        """
+        from gateway.edge import proxy as proxy_mod
+
+        class _Read1Resp:
+            status = 200
+            headers = {"Content-Type": "text/event-stream"}
+
+            def __init__(self):
+                self._chunks = [
+                    b'data: {"type": "approval_request"}\n\n',
+                    b'data: {"type": "done"}\n\n',
+                ]
+
+            def read(self, n=-1):
+                raise AssertionError("SSE 分支不该调用会攒包的 read()")
+
+            def read1(self, n=4096):
+                return self._chunks.pop(0) if self._chunks else b""
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *exc):
+                return False
+
+        handler = _FakeHandler()
+        with mock.patch.object(
+                proxy_mod.urllib.request, "urlopen",
+                return_value=_Read1Resp()), \
+            mock.patch.object(proxy_mod, "ensure_tenant_container"), \
+            mock.patch.object(proxy_mod, "agent_url",
+                              return_value="http://x:8081"), \
+            mock.patch.object(proxy_mod, "token_from", return_value="t"), \
+            mock.patch.object(proxy_mod, "touch"):
+            proxy_mod.proxy_request(handler, "demo")
+        self.assertEqual(handler.stream_chunks, [
+            b'data: {"type": "approval_request"}\n\n',
+            b'data: {"type": "done"}\n\n'])
+        self.assertTrue(handler.stream_ended)
+
     def test_non_sse_still_buffered(self):
         from gateway.edge import proxy as proxy_mod
 
