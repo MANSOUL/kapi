@@ -310,6 +310,13 @@ demo 租户的工作区，但用户在浏览器里打不开——agent 和网关
 - **只能看自己租户工作区里的文件**：`/files/` 先验 token 再进本租户
   workspace，别的租户的文件打不开；`..` 穿越、绝对路径、符号链接逃逸
   一律 403；不存在的文件 404，目录不列表。
+- **单个文件可设公开（免登录）**：文件浏览器里选中文件点“设为公开”，
+  权限记在每租户数据目录的 `public_files.json`（不在 workspace 里，不在
+  `/files/` 可访问范围内）；公开后给出 `/pub/<租户>/<文件名>` 相对链接
+  （如 `/pub/demo/calculator.html`），**不用登录**也能直接打开；点“设为
+  私有”立即收回（下一请求 404）。私有文件仍只能登录后经 `/files/` 访问，
+  公开入口同样只放行白名单后缀、不列目录、路径穿越 403，且不会为未知租户
+  触发建容器。
 - **支持的后缀**：.html / .css / .js / .png / .jpg / .jpeg / .gif / .svg /
   .webp / .json / .txt / .md，按后缀返回正确的 Content-Type，图片按字节
   原样发。`.db` / `.sqlite` / `.env`、点开头文件一律打不开（403）——
@@ -319,6 +326,32 @@ demo 租户的工作区，但用户在浏览器里打不开——agent 和网关
   把 `/files/` 交给现有的代理（`gateway/main.py` 的 `Handler._proxy` →
   `gateway/edge/proxy.py` 的 `proxy_request`），并原样透传上游 Content-Type
   （以前一律套 json 头，图片会被标错）。
+
+## 沙箱联网与域名授权（人在回路）
+
+- **默认无网络**：`exec` 的沙箱容器仍是 `--read-only --network none
+  --cap-drop ALL`，只能动本租户工作区。
+- **模型申报域名**：`exec` 新增可选参数 `domains`（逗号分隔域名）。
+  `TOOLS_DOC` 和系统提示要求需要联网时如实填写所需域名；没填就走老
+  路径（无网络），命令联网会失败。
+- **人在回路询问**：域名不在本租户永久允许清单里时，工具线程通过
+  `security/approvals.py` 在当前流式聊天里发 `approval_request` 事件
+  （`request_id` + 域名列表），流式界面弹出授权卡片，用户点：
+  - **仅本次允许**：只放行这一次执行，不落盘；
+  - **永久允许**：把域名写入 `DATA_DIR/<租户>/network_permissions.json`
+    （和 memory.db 同级，不在工作区里，模型改不到），之后同域名不再询问；
+  - **拒绝**（或超时 120 秒未选）：命令不执行，模型如实说明。
+  前端通过 `POST /api/network/approvals/<request_id>` 提交决定；
+  `GET /api/network/allowlist` 可查永久清单。非流式 `/api/chat` 没有
+  交互通道，需要授权时直接拒绝并说明，不挂起。
+- **联网时的域名限制**：授权通过的这次执行才接入 `SANDBOX_NETWORK`
+  （默认沿用 `DOCKER_NETWORK` / `bridge`），并在沙箱容器里注入
+  `HTTP_PROXY` / `HTTPS_PROXY` 指向租户 agent 容器内的白名单代理
+  `infra/network_proxy.py`（端口 `NETWORK_PROXY_PORT`，默认 18080）。
+  每次执行一个一次性 token，代理只放行这次授权的域名（HTTPS 按
+  CONNECT 主机名、HTTP 按绝对 URI 主机名），执行结束立即注销 token。
+  这是原型级限制：尊重代理环境的常规工具（curl/pip/git 等）受控，
+  绕过代理直连仍需更底层的 Docker 网络策略才能完全阻断。
 
 ## 快速开始
 

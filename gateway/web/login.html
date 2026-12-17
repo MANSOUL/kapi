@@ -57,6 +57,21 @@
         <div v-if="m.role === 'user'" class="msg me">{{ m.text }}</div>
         <div v-else class="msg ai">
           <div class="who"><img src="/static/assets/avatar.webp" alt="">Kapi</div>
+          <div class="approval-card" v-for="a in (m.approvals || [])" :key="a.id">
+            <div class="approval-head">
+              <span class="approval-title">需要网络访问授权</span>
+              <span class="approval-status" v-if="a.state !== 'pending'">{{ a.statusText }}</span>
+            </div>
+            <div class="approval-domains">
+              <span class="domain-chip" v-for="d in a.domains" :key="d">{{ d }}</span>
+            </div>
+            <div class="approval-actions" v-if="a.state === 'pending'">
+              <button class="approve-btn" :disabled="a.busy" @click="answerApproval(a, 'once')">仅本次允许</button>
+              <button class="approve-btn permanent" :disabled="a.busy" @click="answerApproval(a, 'permanent')">永久允许</button>
+              <button class="approve-btn deny" :disabled="a.busy" @click="answerApproval(a, 'deny')">拒绝</button>
+            </div>
+            <div class="approval-error" v-if="a.error">{{ a.error }}</div>
+          </div>
           <details class="think" v-if="m.thinkLines.length || m.reasoning">
             <summary>思考过程</summary>
             <div class="tlog">
@@ -118,6 +133,14 @@
               <a class="dl-btn ghost" :href="selectedHref" target="_blank" rel="noopener">打开</a>
               <a class="dl-btn" :href="selectedHref" download>下载</a>
             </div>
+            <div class="fp-perm">
+              <span class="fp-perm-status" :class="{public: selected.public}">{{ selected.public ? '公开（无需登录可访问）' : '私有（仅登录可见）' }}</span>
+              <div class="spacer" style="flex:1"></div>
+              <a v-if="selected.public" class="fp-link" :href="selected.public_url" target="_blank" rel="noopener">公开链接</a>
+              <button v-if="selected.public" class="fp-btn small" @click="copyPublicLink(selected)">复制链接</button>
+              <button class="fp-btn small" :disabled="permBusy" @click="togglePublic">{{ selected.public ? '设为私有' : '设为公开' }}</button>
+            </div>
+            <div class="fp-perm-msg" v-if="permMsg">{{ permMsg }}</div>
             <div class="fp-pv-body">
               <div class="fp-empty" v-if="previewState === 'loading'">加载预览中…</div>
               <div class="fp-empty" v-else-if="previewState === 'error'">预览加载失败，可以直接下载查看</div>

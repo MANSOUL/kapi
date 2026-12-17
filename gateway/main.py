@@ -6,7 +6,8 @@ infra/runtime 容器编排、control/tenants 管理面）→ 起 HTTP server。
 edge/proxy.py，Docker 编排/闲置回收/digest 比对在 infra/runtime.py，
 租户开通/删除/配额在 control/tenants.py。
 
-对外：8080（登录 + 代理）。对内：管理 API 单独监听 127.0.0.1:8082，
+对外：8080（登录 + 代理 + /pub/<租户>/<路径> 公开文件免登录入口）。
+对内：管理 API 单独监听 127.0.0.1:8082，
 需要 GATEWAY_ADMIN_TOKEN，缺省则不启动（见 control/tenants.py 的
 start_admin_server），只能 docker exec 进容器用 curl 调。
 
@@ -18,6 +19,7 @@ import os
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from urllib.parse import urlparse
 
 try:
     from .control.tenants import TenantControl, start_admin_server
@@ -28,7 +30,7 @@ try:
         token_from,
         verify_token,
     )
-    from .edge.proxy import proxy_request
+    from .edge.proxy import proxy_public_file, proxy_request
     from .edge.public import serve_public
     from .edge.static import serve_static
     from .infra.runtime import (
@@ -37,6 +39,7 @@ try:
         ensure_browser_container,
         ensure_fresh,
         ensure_tenant_container,
+        is_valid_tenant,
         reap_idle,
     )
     from errors.codes import ApiError, not_found, unauthenticated
@@ -51,7 +54,7 @@ except ImportError:  # 以脚本方式跑 python3 gateway/main.py 时
         token_from,
         verify_token,
     )
-    from gateway.edge.proxy import proxy_request
+    from gateway.edge.proxy import proxy_public_file, proxy_request
     from gateway.edge.public import serve_public
     from gateway.edge.static import serve_static
     from gateway.infra.runtime import (
@@ -60,6 +63,7 @@ except ImportError:  # 以脚本方式跑 python3 gateway/main.py 时
         ensure_browser_container,
         ensure_fresh,
         ensure_tenant_container,
+        is_valid_tenant,
         reap_idle,
     )
     from errors.codes import ApiError, not_found, unauthenticated
@@ -125,6 +129,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(200, LOGIN_HTML)
         if self.path.startswith("/public/"):
             return serve_public(self, self.path)
+        if self.path.startswith("/pub/"):
+            return self._serve_public_file()
         if self.path.startswith("/static/"):
             return serve_static(self, self.path)
         if self.path.startswith("/api/") or self.path.startswith("/files/"):
@@ -160,6 +166,20 @@ class Handler(BaseHTTPRequestHandler):
             return self._send_error(unauthenticated("未登录：请先登录"))
         return proxy_request(self, tenant,
                              ensure_fn=ensure_tenant_container)
+
+    def _serve_public_file(self):
+        """GET /pub/<租户>/<路径>（免登录）：只代理到已知租户容器的
+        公开文件入口。未知租户/格式不对统一 404，且不会去 docker run
+        未开通的租户（避免免登录入口触发建容器）。权限校验在容器内
+        完成，这里只做路由和已知租户检查。"""
+        path = urlparse(self.path).path
+        rest = path[len("/pub/"):]
+        tenant, sep, rel = rest.partition("/")
+        if (not sep or not rel or not is_valid_tenant(tenant)
+                or tenant not in USERS):
+            return self._send_error(not_found())
+        return proxy_public_file(self, tenant, rel,
+                                 ensure_fn=ensure_tenant_container)
 
 
 def main():
@@ -208,6 +228,7 @@ __all__ = [
     "load_users",
     "main",
     "proxy_request",
+    "proxy_public_file",
     "reap_idle",
     "serve_public",
     "token_from",

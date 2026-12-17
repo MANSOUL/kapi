@@ -58,6 +58,7 @@
 | `token` | 回答正文逐 token 增量 | `text`：增量文本，拼起来就是 `done.reply` |
 | `tool_call` | 本轮模型调了一次工具（字段和 v1.0 的同名事件一致） | `name`；`args` |
 | `tool_result` | 工具跑完（结果截到 200 字，不把大输出塞进流里） | `name`；`result` |
+| `approval_request` | `exec` 需要访问未授权域名的网络，流停在这里等用户决定（工具线程阻塞）；前端展示域名和三个按钮，用户点选后 POST `/api/network/approvals/<request_id>`，工具继续或拒绝，流接着走 | `request_id`；`domains`：需要的域名数组；`tool`：`"exec"`；`timeout_seconds`：超时秒数（超时按拒绝） |
 | `reminder_delivered` | 本轮把一条到点提醒当面告诉了用户（字段和 v1.0 一致） | `notification_id`；`text`；`due_at` |
 | `done` | 整轮结束，流的最后一个事件 | `reply`：完整回复文本；`events`：本轮的 `tool_call` / `tool_result` / `reminder_delivered` 汇总（`status` / `token` / `reasoning` 不进汇总）；`session_id`；`usage`：有真实用量时带本轮用量（字段见下），没有时省略；`tenant_usage`：有 `usage` 时带租户累计 |
 | `usage` | 整轮用量，`done` 之前发（每轮一次） | `model`：模型名；`input_tokens` / `cached_tokens`（输入里命中缓存的部分） / `output_tokens` / `reasoning_tokens`（输出里思考的部分，已含在 `output_tokens` 里） / `total_tokens`；`cost_usd`：按 DeepSeek 价目表算的本轮成本估算（美元，见 model/pricing.py）；`tenant_usage`：租户累计（`model_calls` / `tokens_total` / `cost_estimate`） |
@@ -108,6 +109,34 @@
 - `GET /api/me`：`{"tenant": ...}`。
 - `GET /files/<路径>`：本租户 workspace 里的静态文件；不存在/越界时按第 3 节
   的统一错误结构返回（以前是 plain text 的 `not found` / `forbidden`）。
+- `GET /api/files`（需登录）：本租户 workspace 的目录树；文件节点含
+  `public`（布尔值，默认 `false`），`public=true` 时另带 `public_url`
+  （`/pub/<租户>/<逐段 URL 编码的相对路径>`）。
+- `POST /api/files/permission`（需登录，JSON）：
+  `{"path": "calculator.html", "public": true}` → `200`
+  `{"path": "calculator.html", "public": true, "public_url": "/pub/demo/calculator.html"}`；
+  取消公开传 `"public": false`（`public_url` 为空串）。缺字段/类型不对 400
+  `bad_request`；路径越界、隐藏文件、白名单外后缀（如 `.db` / `.env`）403
+  `forbidden`；文件不存在/是目录 404 `not_found`。只能设置 `/files/` 本来
+  就能下发的普通文件，目录不能设公开。
+- `GET /pub/<租户>/<路径>`（**无需登录**）：公开文件的免登录地址。只代理到
+  已知租户容器的公开文件入口，容器内再查公开清单：已设为公开且后缀在白名单
+  就原样返回文件（和 `/files/` 相同的 Content-Type，带 `Cache-Control:
+  no-store`）；私有或不存在统一 404（不泄露私有文件是否存在），路径越界/白名单
+  外后缀 403；改成私有后下一请求立即 404。`/pub/` 路由不会触发未开通租户的
+  容器创建（未知租户 404）。
+- `POST /api/network/approvals/<request_id>`（需登录，JSON）：
+  `{"decision": "once" | "permanent" | "deny"}`，响应 `200`
+  `{"ok": true, "request_id": "...", "domains": ["pypi.org"],
+  "decision": "once", "permanent": false}`。`once` = 仅本次执行允许该网络；
+  `permanent` = 把域名写入该租户的永久允许清单（后续 exec 再带这些域名
+  不再询问）；`deny` = 拒绝，本次命令不执行。`decision` 不合法 400
+  `bad_request`；请求不存在/已处理/不属于本租户 404 `not_found`；未登录
+  401 `unauthenticated`。只有流式聊天（含 `approval_request` 事件的
+  `/api/chat/stream`）支持在线询问；非流式 `/api/chat` 没有交互通道，
+  需要授权时工具返回“需要用户授权…命令未执行”，不会挂起。
+- `GET /api/network/allowlist`（需登录）：本租户永久允许联网的域名
+  `{"domains": [...]}`（用户选过“永久允许”的都在这里）。
 
 ## 5. 版本说明
 
@@ -126,3 +155,10 @@
 - 演进规则（只加不改）：以后只加新字段、新事件类型，不改现有字段的含义、
   不删字段、不把可选字段改成必填。`chat` 事件类型已占位，流式回复时再启用。
   破坏性改动必须升大版本并先改本文档。
+- v1.3（文件公开权限）：`/api/files` 文件节点加 `public` / `public_url` 字段；
+  新增 `POST /api/files/permission` 和免登录路由 `GET /pub/<租户>/<路径>`；
+  既有 `/files/`、`/api/chat*` 行为不变。
+- v1.4（沙箱网络人在回路授权）：SSE 新增 `approval_request` 事件；新增
+  `POST /api/network/approvals/<request_id>`（once/permanent/deny）和
+  `GET /api/network/allowlist`；`exec` 工具新增可选参数 `domains`，默认
+  沙箱仍无网络，授权后才临时联网并只放行授权域名。

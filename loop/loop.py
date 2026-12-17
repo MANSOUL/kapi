@@ -124,7 +124,7 @@ def _call_with_timeout(fn, timeout_seconds: float):
 
 
 def run_graph(graph, initial_state: dict, config: AgentLoopConfig,
-              thread_id: str | None = None):
+              thread_id: str | None = None, approval_context=None):
     """调一张编译好的 LangGraph 图：recursion_limit 走 config，
     整轮超时走 config.timeout_seconds。
 
@@ -133,13 +133,27 @@ def run_graph(graph, initial_state: dict, config: AgentLoopConfig,
     报 ValueError——目前唯一的生产调用方 app/chat_service.py 每次
     都传会话 id；没挂 checkpointer 的图（FakeGraph / 关掉开关时）
     不传也能跑，和原来一样）。
+
+    approval_context（网络授权人在回路）：在图执行的线程里设为当前
+    上下文，call_tools 并行工具线程会 copy_context 继承，exec 需要
+    联网授权时能通过它发事件/等用户决定。不传则工具拿不到上下文。
     """
     invoke_config: dict = {"recursion_limit": config.recursion_limit}
     if thread_id:
         invoke_config["configurable"] = {"thread_id": thread_id}
-    return _call_with_timeout(
-        lambda: graph.invoke(initial_state, config=invoke_config),
-        config.timeout_seconds)
+
+    def _invoke():
+        token = None
+        if approval_context is not None:
+            from security import approvals as approvals_mod
+            token = approvals_mod.set_current_context(approval_context)
+        try:
+            return graph.invoke(initial_state, config=invoke_config)
+        finally:
+            if approval_context is not None:
+                approvals_mod.reset_current_context(token)
+
+    return _call_with_timeout(_invoke, config.timeout_seconds)
 
 
 class AgentLoop:
@@ -274,14 +288,23 @@ def _chunk_reasoning(chunk) -> str:
     return reasoning if isinstance(reasoning, str) else ""
 
 
-def _pump_stream(graph, initial_state, stream_config, q: queue.Queue):
+def _pump_stream(graph, initial_state, stream_config, q: queue.Queue,
+                 approval_context=None):
     """把 graph.stream() 的每一项推进队列（daemon 线程里跑）。
 
     graph.stream(stream_mode=["messages", "updates"]) 每次产出
     (mode, payload)：messages 模式是 (chunk, metadata)，updates
     模式是 {节点名: 节点输出}。跑完放 ("end", None)，异常放
     ("error", 异常对象)。
+
+    approval_context 不为空时在图执行线程里设为当前上下文（工具线程
+    通过 call_tools 的 copy_context 继承），approval 事件由
+    stream_graph 装的 sink 直接写进同一个队列（("approval", event)）。
     """
+    token = None
+    if approval_context is not None:
+        from security import approvals as approvals_mod
+        token = approvals_mod.set_current_context(approval_context)
     try:
         for item in graph.stream(
                 initial_state, config=stream_config,
@@ -290,10 +313,13 @@ def _pump_stream(graph, initial_state, stream_config, q: queue.Queue):
         q.put(("end", None))
     except Exception as e:  # noqa: BLE001 - 异常原样带回调用方
         q.put(("error", e))
+    finally:
+        if approval_context is not None:
+            approvals_mod.reset_current_context(token)
 
 
 def stream_graph(graph, initial_state: dict, config: AgentLoopConfig,
-                 thread_id: str | None = None):
+                 thread_id: str | None = None, approval_context=None):
     """流式调一张编译好的 LangGraph 图：逐项 yield graph.stream 的产出。
 
     每一项是 (mode, payload)：mode 是 "messages"（LLM 逐 token 增量，
@@ -301,26 +327,52 @@ def stream_graph(graph, initial_state: dict, config: AgentLoopConfig,
     或 "updates"（某个节点跑完，payload 是 {节点名: 输出}）。
     整轮超时走 config.timeout_seconds：超时后不再等，直接报
     TimeoutError（泵线程是 daemon 的，不会拖住进程退出）。
+
+    网络授权（approval_context 给了时）：工具线程发起的 approval_request
+    会以 ("approval", event) 立刻 yield 出去（不等到工具节点跑完），
+    调用方（ChatService.chat_stream）把它转成 SSE 事件。
     """
     stream_config: dict = {"recursion_limit": config.recursion_limit}
     if thread_id:
         stream_config["configurable"] = {"thread_id": thread_id}
     q: queue.Queue = queue.Queue()
+    if approval_context is not None:
+        approval_context.set_event_sink(lambda ev: q.put(("approval", ev)))
     t = threading.Thread(
         target=_pump_stream,
-        args=(graph, initial_state, stream_config, q), daemon=True)
+        args=(graph, initial_state, stream_config, q, approval_context),
+        daemon=True)
     t.start()
     deadline = time.monotonic() + config.timeout_seconds
-    while True:
-        remaining = deadline - time.monotonic()
-        if remaining <= 0:
-            raise TimeoutError(f"调用超时（{config.timeout_seconds} 秒）")
-        try:
-            kind, value = q.get(timeout=remaining)
-        except queue.Empty:
-            raise TimeoutError(f"调用超时（{config.timeout_seconds} 秒）")
-        if kind == "end":
-            return
-        if kind == "error":
-            raise value
-        yield value
+    try:
+        while True:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise TimeoutError(
+                    f"调用超时（{config.timeout_seconds} 秒）")
+            try:
+                kind, value = q.get(timeout=remaining)
+            except queue.Empty:
+                raise TimeoutError(
+                    f"调用超时（{config.timeout_seconds} 秒）")
+            if kind == "end":
+                return
+            if kind == "error":
+                raise value
+            if kind == "approval":
+                if approval_context is not None:
+                    # 等用户点按钮的时间不计入整轮模型超时：延长一个审批
+                    # 超时窗口，避免用户还在看卡片整轮就被判超时。
+                    try:
+                        extra = float((value or {}).get("timeout_seconds")
+                                      or 0)
+                    except (TypeError, ValueError, AttributeError):
+                        extra = 0
+                    if extra > 0:
+                        deadline += extra
+                    yield ("approval", value)
+                continue
+            yield value
+    finally:
+        if approval_context is not None:
+            approval_context.set_event_sink(None)

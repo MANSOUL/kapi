@@ -32,14 +32,17 @@ from urllib.parse import parse_qs, urlparse
 
 try:
     from .config import DATA_DIR, MODEL, PORT, SINGLE_TENANT_MODE, TENANT_ID
-    from .file_server import list_workspace, serve_file
+    from .file_server import (
+        list_workspace, serve_file, serve_public_file, set_file_public,
+    )
     from .memory import check_due_reminders
-    from .tenant import get_tenant
+    from .tenant import TENANT_RE, get_tenant
     from app.chat_service import (
         chat_stream_with_events, chat_with_events, get_history,
     )
+    from app.network_service import NetworkService
     from errors.codes import (
-        ApiError, bad_request, model_failure, not_found,
+        ApiError, bad_request, forbidden, model_failure, not_found,
         tenant_isolation_violation, unauthenticated,
     )
     from observability import health as health_mod
@@ -49,14 +52,17 @@ except ImportError:  # 以脚本方式运行 python3 agent/app.py 时
     import sys
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
     from config import DATA_DIR, MODEL, PORT, SINGLE_TENANT_MODE, TENANT_ID
-    from file_server import list_workspace, serve_file
+    from file_server import (
+        list_workspace, serve_file, serve_public_file, set_file_public,
+    )
     from memory import check_due_reminders
-    from tenant import get_tenant
+    from tenant import TENANT_RE, get_tenant
     from app.chat_service import (
         chat_stream_with_events, chat_with_events, get_history,
     )
+    from app.network_service import NetworkService
     from errors.codes import (
-        ApiError, bad_request, model_failure, not_found,
+        ApiError, bad_request, forbidden, model_failure, not_found,
         tenant_isolation_violation, unauthenticated,
     )
     from observability import health as health_mod
@@ -267,8 +273,27 @@ class Handler(BaseHTTPRequestHandler):
                 self._send(200, json.dumps(
                     {"files": list_workspace(tenant)}, ensure_ascii=False),
                     "application/json")
+        elif path == "/api/network/allowlist":
+            # 查看本租户永久允许联网的域名（流式界面里用户选“永久允许”
+            # 的域名会落在这里；授权本身走 POST /api/network/approvals/<id>）。
+            tenant = self._need_tenant()
+            if tenant:
+                self._send(200, json.dumps(
+                    {"domains": NetworkService().list_allowed(tenant)},
+                    ensure_ascii=False), "application/json")
         elif path.startswith("/static/"):
             serve_static(self, path)
+        elif path.startswith("/public-files/"):
+            # 免登录公开文件（只发已设为公开的）：网关 /pub/<租户>/<路径>
+            # 代理到本容器的这个入口。单租户容器认自己的 TENANT_ID；
+            # 本地多租户模式才认网关转发的 X-Tenant-Id。
+            tenant = self._public_tenant()
+            if tenant:
+                self._tenant = tenant
+                serve_public_file(self, tenant,
+                                  path[len("/public-files/"):])
+            else:
+                self._send_error(not_found())
         elif path.startswith("/files/"):
             tenant = self._need_tenant()
             if tenant:
@@ -276,9 +301,64 @@ class Handler(BaseHTTPRequestHandler):
         else:
             self._send_error(not_found())
 
+    def _public_tenant(self) -> str:
+        """公开文件入口的租户：单租户容器只认 TENANT_ID；没设时认
+        网关转发的 X-Tenant-Id（只用于本地多租户开发）。"""
+        if TENANT_ID and TENANT_RE.fullmatch(TENANT_ID):
+            return TENANT_ID
+        forwarded = (self.headers.get("X-Tenant-Id") or "").strip()
+        if forwarded and TENANT_RE.fullmatch(forwarded):
+            return forwarded
+        return ""
+
+    def _handle_file_permission(self, tenant: str, payload: dict):
+        """POST /api/files/permission：设置一个文件的公开/私有权限。"""
+        rel = payload.get("path")
+        public = payload.get("public")
+        if (not isinstance(rel, str) or not rel.strip()
+                or not isinstance(public, bool)):
+            return self._send_error(bad_request(
+                "需要 path（字符串）和 public（布尔值）"))
+        try:
+            result = set_file_public(tenant, rel.strip(), public)
+        except FileNotFoundError:
+            return self._send_error(not_found("文件不存在"))
+        except ValueError:
+            return self._send_error(
+                forbidden("只能设置本租户工作区内可访问文件的权限"))
+        self._send(200, json.dumps(result, ensure_ascii=False),
+                   "application/json")
+
+    def _handle_network_approval(self, tenant: str, approval_id: str,
+                                 payload: dict):
+        """POST /api/network/approvals/<id>：用户选 once/permanent/deny。"""
+        decision = payload.get("decision")
+        if decision not in ("once", "permanent", "deny"):
+            return self._send_error(bad_request(
+                "decision 只能是 once / permanent / deny"))
+        try:
+            snap = NetworkService().resolve_approval(
+                approval_id, decision, tenant)
+        except ValueError as e:
+            return self._send_error(bad_request(str(e)))
+        if snap is None:
+            return self._send_error(
+                not_found("授权请求不存在、已处理或不属于本租户"))
+        self._send(200, json.dumps({
+            "ok": True, "request_id": approval_id,
+            "domains": snap["domains"], "decision": decision,
+            "permanent": decision == "permanent",
+        }, ensure_ascii=False), "application/json")
+
     def do_POST(self):
         self._begin_request()
-        if self.path not in ("/api/chat", "/api/chat/stream"):
+        path = urlparse(self.path).path
+        approval_id = ""
+        if path.startswith("/api/network/approvals/"):
+            approval_id = path[len("/api/network/approvals/"):].strip("/")
+        if (path not in ("/api/chat", "/api/chat/stream",
+                         "/api/files/permission")
+                and not approval_id):
             return self._send_error(not_found())
         tenant = self._need_tenant()
         if not tenant:
@@ -290,11 +370,16 @@ class Handler(BaseHTTPRequestHandler):
             return self._send_error(bad_request("消息不是合法的 JSON"))
         if not isinstance(payload, dict):
             return self._send_error(bad_request("消息不是合法的 JSON"))
+        if path == "/api/files/permission":
+            return self._handle_file_permission(tenant, payload)
+        if approval_id:
+            return self._handle_network_approval(tenant, approval_id,
+                                                 payload)
         text = (payload.get("message") or "").strip()
         if not text:
             return self._send_error(bad_request("消息是空的"))
         session_id = payload.get("session_id") or None
-        if self.path == "/api/chat/stream":
+        if path == "/api/chat/stream":
             return self._handle_chat_stream(tenant, text, session_id)
         try:
             result = chat_with_events(tenant, text, session_id)

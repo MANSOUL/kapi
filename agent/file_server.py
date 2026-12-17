@@ -6,17 +6,19 @@ P1 从 agent/server.py 拆出来：server.py 只留路由分发，这里只管
 JSON 体，不再是 plain text 的 "forbidden"/"not found"）。
 """
 import json
-from urllib.parse import unquote
+from urllib.parse import quote, unquote
 
 try:
     from .tenant import safe_path, tenant_dirs
     from errors.codes import forbidden, not_found
+    from store import public_files
 except ImportError:  # 以脚本方式运行 python3 agent/app.py 时，项目根目录不在 path 上
     import sys
     from pathlib import Path
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
     from tenant import safe_path, tenant_dirs
     from errors.codes import forbidden, not_found
+    from store import public_files
 
 ALLOWED = {
     ".html": "text/html; charset=utf-8",
@@ -71,6 +73,7 @@ def list_workspace(tenant: str) -> dict:
     """
     workspace, _, _ = tenant_dirs(tenant)
     budget = [MAX_LIST_ENTRIES]
+    public_set = public_files.list_public(tenant)
 
     def walk(d, rel: str, depth: int) -> list:
         try:
@@ -98,6 +101,10 @@ def list_workspace(tenant: str) -> dict:
                     continue
                 node["size"] = st.st_size
                 node["mtime"] = int(st.st_mtime)
+                node["public"] = node["path"] in public_set
+                if node["public"]:
+                    node["public_url"] = public_url_for(tenant,
+                                                        node["path"])
             out.append(node)
         return out
 
@@ -114,6 +121,46 @@ def _send_error(handler, err) -> None:
                   "application/json")
 
 
+def public_url_for(tenant: str, rel: str) -> str:
+    """公开文件的免登录地址：/pub/<租户>/<逐段 URL 编码的相对路径>。
+
+    和网关的 `/pub/<租户>/<路径>` 路由对应；路径里含中文/空格/井号等
+    字符时逐段编码，保留路径分隔的 `/`。
+    """
+    encoded = "/".join(quote(part, safe="") for part in rel.split("/"))
+    return f"/pub/{tenant}/{encoded}"
+
+
+def _servable_file(tenant: str, rel: str):
+    """把（已 URL 解码的）相对路径解析成 workspace 内可下发的文件。
+
+    返回 (Path, 规范相对路径, "")；不合法返回 (None, "", "forbidden")，
+    不存在/是目录返回 (None, "", "not_found")。规则和 /files/ 一致：
+    不接受绝对路径、越界穿越、隐藏路径（任一段以 . 开头）和白名单外
+    后缀；解析后必须真的在 workspace 内。
+    """
+    if rel.startswith("/"):
+        return None, "", "forbidden"
+    if not rel or rel.endswith("/"):
+        return None, "", "not_found"
+    try:
+        p = safe_path(tenant, rel)
+    except ValueError:
+        return None, "", "forbidden"
+    workspace = tenant_dirs(tenant)[0].resolve()
+    try:
+        norm = p.relative_to(workspace).as_posix()
+    except ValueError:
+        return None, "", "forbidden"
+    if any(part.startswith(".") for part in norm.split("/")):
+        return None, "", "forbidden"
+    if p.suffix.lower() not in ALLOWED:
+        return None, "", "forbidden"
+    if not p.is_file():
+        return None, "", "not_found"
+    return p, norm, ""
+
+
 def serve_file(handler, tenant: str, rel: str) -> None:
     """GET /files/<相对路径>：只发本租户 workspace 里的网页/静态文件。
 
@@ -123,23 +170,55 @@ def serve_file(handler, tenant: str, rel: str) -> None:
     二进制按字节读，Content-Type 按后缀显式映射，不猜错图片。
     """
     rel = unquote(rel)
-    if rel.startswith("/"):
-        # /files//etc/passwd、/files/%2Fetc%2Fpasswd 这种绝对路径一律挡掉
-        return _send_error(handler, forbidden())
-    if not rel or rel.endswith("/"):
-        return _send_error(handler, not_found())
-    try:
-        p = safe_path(tenant, rel)
-    except ValueError:
-        return _send_error(handler, forbidden())
-    # safe_path 之后再按解析后的真实路径检查：workspace 里的符号链接
-    # 指到 memory.db 也会被后缀挡住；点开头文件（.env 等）一律不发。
-    if p.name.startswith(".") or p.suffix.lower() not in ALLOWED:
-        return _send_error(handler, forbidden())
-    if not p.is_file():
-        return _send_error(handler, not_found())
+    p, _norm, err = _servable_file(tenant, rel)
+    if p is None:
+        return _send_error(
+            handler, forbidden() if err == "forbidden" else not_found())
     try:
         data = p.read_bytes()
     except OSError:
         return _send_error(handler, not_found())
     handler._send(200, data, ALLOWED[p.suffix.lower()])
+
+
+def serve_public_file(handler, tenant: str, rel: str) -> None:
+    """GET /public-files/<相对路径>（免登录）：只发已设为公开的文件。
+
+    鉴权由“文件必须在公开清单里”代替登录：私有/不存在一律 404（不
+    泄露私有文件是否存在）；路径越界/白名单外后缀 403；公开后改成
+    私有，下一请求立即 404。响应带 Cache-Control: no-store，避免
+    浏览器缓存公开内容在撤销后还能看到。
+    """
+    rel = unquote(rel)
+    p, norm, err = _servable_file(tenant, rel)
+    if p is None:
+        return _send_error(
+            handler, forbidden() if err == "forbidden" else not_found())
+    if not public_files.is_public(tenant, norm):
+        return _send_error(handler, not_found())
+    try:
+        data = p.read_bytes()
+    except OSError:
+        return _send_error(handler, not_found())
+    handler._send(200, data, ALLOWED[p.suffix.lower()],
+                  {"Cache-Control": "no-store"})
+
+
+def set_file_public(tenant: str, rel: str, public: bool) -> dict:
+    """设置一个文件的公开权限，返回 {"path","public","public_url"}。
+
+    只允许工作区里 /files/ 本来就能下发的普通文件（白名单后缀、非
+    隐藏、不越界）；非法路径/后缀抛 ValueError（403），文件不存在/
+    是目录抛 FileNotFoundError（404）。私有状态 public_url 为空串。
+    """
+    rel = (rel or "").strip()
+    p, norm, err = _servable_file(tenant, rel)
+    if p is None:
+        if err == "forbidden":
+            raise ValueError("只能设置本租户工作区内可访问文件的权限")
+        raise FileNotFoundError(rel)
+    make_public = bool(public)
+    public_files.set_public(tenant, norm, make_public)
+    return {"path": norm, "public": make_public,
+            "public_url": (public_url_for(tenant, norm)
+                           if make_public else "")}

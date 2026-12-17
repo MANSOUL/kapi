@@ -134,6 +134,27 @@ a{color:var(--accent)}
 @keyframes dots{0%{content:''}25%{content:'…'}50%{content:'……'}75%{content:'………'}100%{content:''}}
 .usage{font-size:12px;color:var(--faint);margin-top:12px;padding-top:9px;border-top:1px dashed var(--border)}
 
+/* ---- 人在回路：网络授权卡片 ---- */
+.approval-card{margin:0 0 12px;padding:12px 14px;border-radius:14px;background:var(--surface);
+  border:1px solid var(--border-strong);box-shadow:var(--shadow)}
+.approval-head{display:flex;align-items:center;gap:8px;margin-bottom:8px}
+.approval-title{font-size:13.5px;font-weight:700;color:var(--text)}
+.approval-status{font-size:12px;color:var(--ok);font-weight:600;margin-left:auto}
+.approval-domains{display:flex;flex-wrap:wrap;gap:6px;margin-bottom:10px}
+.domain-chip{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;
+  font-size:12px;padding:3px 8px;border-radius:8px;background:var(--accent-soft);
+  color:var(--user-text);border:1px solid var(--border)}
+.approval-actions{display:flex;flex-wrap:wrap;gap:8px}
+.approve-btn{border:1px solid var(--accent);background:var(--accent);color:#fff;
+  border-radius:10px;padding:6px 12px;font-size:12.5px;font-weight:600;transition:all .15s}
+.approve-btn:hover{background:var(--accent-hover)}
+.approve-btn.permanent{background:var(--surface-2);color:var(--accent)}
+.approve-btn.permanent:hover{background:var(--surface-3)}
+.approve-btn.deny{background:var(--surface-2);color:var(--danger);border-color:var(--border)}
+.approve-btn.deny:hover{background:var(--surface-3)}
+.approve-btn:disabled{opacity:.55;cursor:default}
+.approval-error{margin-top:8px;font-size:12px;color:var(--danger)}
+
 /* ---- 输入区 ---- */
 #composer{flex:none;padding-bottom:calc(16px + env(safe-area-inset-bottom))}
 .composer-box{display:flex;gap:10px;align-items:flex-end;background:var(--surface);
@@ -169,6 +190,19 @@ a{color:var(--accent)}
 .fp-btn{border:1px solid var(--border);background:var(--surface-2);color:var(--text);
   border-radius:10px;padding:6px 14px;font-size:13.5px;transition:all .15s}
 .fp-btn:hover{border-color:var(--border-strong);background:var(--surface-3)}
+.fp-btn:disabled{opacity:.55;cursor:default}
+.fp-btn.small{padding:4px 10px;font-size:12.5px;border-radius:9px}
+.fp-badge{font-size:10.5px;line-height:1;padding:3px 6px;border-radius:999px;
+  background:var(--accent-soft);color:var(--accent);border:1px solid var(--border);flex:none}
+.fp-perm{display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:9px 18px;
+  border-bottom:1px solid var(--border);background:var(--surface-2);
+  font-size:12.5px;color:var(--muted)}
+.fp-perm-status.public{color:var(--ok);font-weight:600}
+.fp-link{font-size:12.5px;color:var(--accent);text-decoration:none;
+  max-width:220px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.fp-link:hover{text-decoration:underline}
+.fp-perm-msg{padding:6px 18px;font-size:12px;color:var(--muted);
+  border-bottom:1px solid var(--border)}
 .fp-cols{flex:1;display:grid;grid-template-columns:308px 1fr;min-height:0}
 .fp-list{border-right:1px solid var(--border);overflow-y:auto;padding:10px;scrollbar-width:none}
 .fp-list::-webkit-scrollbar{display:none}

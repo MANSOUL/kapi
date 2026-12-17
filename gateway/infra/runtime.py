@@ -50,6 +50,10 @@ FORWARD_ENVS = [
     "MAX_TOOL_ROUNDS", "CONTEXT_MAX_TURNS", "CONTEXT_MAX_CHARS",
     "SUMMARY_THRESHOLD_TURNS", "GATEWAY_SECRET", "TOKEN_SECRET",
     "SANDBOX_MODE", "SANDBOX_IMAGE", "BROWSER_URL",
+    # 网络授权：沙箱联网加入的 Docker 网络 + 白名单代理端口/超时。
+    # 网关容器里 DOCKER_NETWORK 来自 compose 的同名环境变量。
+    "DOCKER_NETWORK", "SANDBOX_NETWORK", "NETWORK_PROXY_PORT",
+    "NETWORK_PROXY_HOST", "NETWORK_APPROVAL_TIMEOUT_SECONDS",
     # P4：存储后端开关 + Postgres DSN 也要进租户容器，不然
     # STORE_BACKEND=postgres 在网关设了、租户容器里还是 sqlite。
     "STORE_BACKEND", "POSTGRES_DSN",

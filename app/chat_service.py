@@ -34,6 +34,7 @@ try:
     from model import client as client_mod
     from model.client import has_api_key
     from model.metering import extract_usage
+    from security import approvals as approvals_mod
     from security.guardrails import check_injection, guardrail_note, log_injection
     from session.session import DEFAULT_SESSION_ID, SessionManager
     from store import create_store
@@ -58,17 +59,19 @@ except ImportError:  # 以脚本方式跑时项目根目录在 path 上
     from model import client as client_mod
     from model.client import has_api_key
     from model.metering import extract_usage
+    from security import approvals as approvals_mod
     from security.guardrails import check_injection, guardrail_note, log_injection
     from session.session import DEFAULT_SESSION_ID, SessionManager
     from store import create_store
     from app.reminder_service import PERIOD_WORDS, ReminderService
-    from model.metering import extract_usage
 
 from langchain_core.messages import HumanMessage
 
-# Turn 记录里的审批策略：权限管线 deny > ask > allow；本阶段没有
-# 审批通道，ask = 记审计 + 拒绝（见 tools/permissions.py）。
-APPROVAL_POLICY = "deny>ask>allow; ask=deny+审计（本阶段无审批通道）"
+# Turn 记录里的审批策略：权限管线 deny > ask > allow；网络访问域名走
+# 人在回路（仅本次/永久授权，见 security/approvals.py + app/network_service.py），
+# 其它 ask（无审批通道）= 记审计 + 拒绝。
+APPROVAL_POLICY = ("deny>ask>allow; 网络域名=人在回路(once/permanent); "
+                   "其它 ask=deny+审计")
 
 # 历史记录：默认返回最近 100 行（一问一答 50 轮），上限 200 行。
 DEFAULT_HISTORY_LIMIT = 100
@@ -176,6 +179,10 @@ class ChatService:
         # 用来给 collect_events 切片（只推本轮新产生的工具调用事件）。
         # 没开 checkpointer 时是 0，切片等于全量，老行为不变。
         prior_messages = self._prior_message_count(tenant, sid)
+        # 非流式请求没有可交互的事件通道：网络授权请求直接按不可用拒绝，
+        # 不阻塞也不假装已授权（流式 /api/chat/stream 才走人在回路）。
+        approval_ctx = approvals_mod.ApprovalContext(
+            tenant, interactive=False)
         try:
             result = run_graph(
                 graph,
@@ -183,7 +190,8 @@ class ChatService:
                  "tenant_id": tenant, "steps": 0, "facts": "", "summary": "",
                  "history_text": "", "todos": "", "reminders": "",
                  "due_notifications": [], "guardrail_note": note},
-                self.loop_config, thread_id=sid)
+                self.loop_config, thread_id=sid,
+                approval_context=approval_ctx)
         except TimeoutError as e:
             self._append_failed_user_message(tenant, user_text)
             raise RuntimeError(f"模型调用超时：{e}")
@@ -268,6 +276,9 @@ class ChatService:
         reply_parts: list = []
         stream_usages: list = []
         tool_names_by_id: dict = {}
+        # 人在回路：工具线程通过这个上下文发 approval_request 并阻塞等
+        # 用户在前端点“仅本次/永久/拒绝”；事件从 stream_graph 里实时 yield。
+        approval_ctx = approvals_mod.ApprovalContext(tenant, interactive=True)
         try:
             for mode, payload in stream_graph(
                     graph,
@@ -276,7 +287,12 @@ class ChatService:
                      "summary": "", "history_text": "", "todos": "",
                      "reminders": "", "due_notifications": [],
                      "guardrail_note": note},
-                    self.loop_config, thread_id=sid):
+                    self.loop_config, thread_id=sid,
+                    approval_context=approval_ctx):
+                if mode == "approval":
+                    if isinstance(payload, dict):
+                        yield payload
+                    continue
                 if mode == "messages":
                     chunk, meta = payload
                     # 只转发 llm / final_llm 两个节点的输出。图内还有

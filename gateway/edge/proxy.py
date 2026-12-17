@@ -94,4 +94,40 @@ def proxy_request(handler, tenant: str, ensure_fn=None) -> None:
             f"连不上租户容器 {container_name(tenant)}：{e}"))
 
 
-__all__ = ["proxy_request"]
+def proxy_public_file(handler, tenant: str, rel: str, ensure_fn=None) -> None:
+    """公开文件代理：/pub/<租户>/<路径> → 该租户容器的 /public-files/<路径>。
+
+    免登录入口（调用方已确认 tenant 是已知租户；这里不校验 token），
+    但只把请求转给租户容器的公开文件端点——容器里还会再校验该文件
+    确实被设为公开（私有/不存在返 404），这里不自己判断权限。
+    响应 Content-Type 原样透传，加 Cache-Control: no-store 防止撤销
+    公开后浏览器还拿缓存显示旧内容。
+    """
+    ensure = ensure_fn or ensure_tenant_container
+    try:
+        ensure(tenant)
+    except RuntimeError as e:
+        return handler._send_error(upstream_unavailable(
+            f"租户容器不可用：{e}"))
+    req = urllib.request.Request(
+        agent_url(tenant) + "/public-files/" + rel,
+        headers={"X-Tenant-Id": tenant}, method="GET")
+    try:
+        with urllib.request.urlopen(req, timeout=90) as resp:
+            ctype = resp.headers.get("Content-Type") or \
+                "application/octet-stream"
+            data = resp.read()
+            touch(tenant)
+            return handler._send(resp.status, data, ctype,
+                                 {"Cache-Control": "no-store"})
+    except HTTPError as e:
+        touch(tenant)
+        ctype = e.headers.get("Content-Type") or \
+            "application/octet-stream"
+        return handler._send(e.code, e.read(), ctype)
+    except Exception as e:  # noqa: BLE001 - 代理失败时把原因告诉前端
+        return handler._send_error(upstream_unavailable(
+            f"连不上租户容器 {container_name(tenant)}：{e}"))
+
+
+__all__ = ["proxy_public_file", "proxy_request"]

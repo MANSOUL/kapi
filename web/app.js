@@ -180,6 +180,7 @@
       '    <span v-if="isDir" class="fp-caret">›</span><span v-else class="fp-caret-spacer"></span>' +
       '    <span v-html="isDir ? folderSvg : fileSvg"></span>' +
       '    <span class="fp-name">{{ node.name }}</span>' +
+      '    <span v-if="node.public" class="fp-badge">公开</span>' +
       '    <span class="fp-meta">{{ meta }}</span>' +
       '  </div>' +
       '  <div v-if="isDir && open" class="fp-children">' +
@@ -203,7 +204,8 @@
         who: '', menuOpen: false,
         messages: [], input: '', sending: false,
         filesOpen: false, filesRoot: null, filesState: 'idle',
-        selected: null, preview: null, previewState: 'idle'
+        selected: null, preview: null, previewState: 'idle',
+        permBusy: false, permMsg: ''
       };
     },
     computed: {
@@ -301,7 +303,8 @@
           self.messages = msgs.map(function (m) {
             return { id: nextId++, role: m.role === 'user' ? 'user' : 'ai',
                      text: m.content, thinkLines: [], reasoning: '',
-                     usage: null, error: false, streaming: false };
+                     usage: null, error: false, streaming: false,
+                     approvals: [] };
           }).concat(self.messages);
           if (msgs.length) self.scrollBottom();
         }).catch(function () { /* 历史读不到也不挡聊天 */ });
@@ -335,7 +338,7 @@
         this.messages.push({ id: nextId++, role: 'user', text: t });
         var msg = Vue.reactive({
           id: nextId++, role: 'ai', text: '', thinkLines: [], reasoning: '',
-          usage: null, error: false, streaming: true
+          usage: null, error: false, streaming: true, approvals: []
         });
         this.messages.push(msg);
         this.sending = true;
@@ -345,6 +348,13 @@
       finishMsg: function (msg) {
         msg.streaming = false;
         this.sending = false;
+        // 流结束了还挂着的授权请求（超时/断开）统一标成已结束，按钮不再可点。
+        (msg.approvals || []).forEach(function (a) {
+          if (a.state === 'pending' && !a.busy) {
+            a.state = 'expired';
+            a.statusText = '请求已结束';
+          }
+        });
         this.scrollBottom();
       },
       fallback: function (t, msg, note) {
@@ -419,7 +429,15 @@
         if (ev.type === 'status') msg.thinkLines.push(ev.text || ev.stage);
         else if (ev.type === 'reasoning') msg.reasoning += ev.text;
         else if (ev.type === 'token') msg.text += ev.text;
-        else if (ev.type === 'tool_call') {
+        else if (ev.type === 'approval_request') {
+          if (!msg.approvals) msg.approvals = [];
+          msg.approvals.push({
+            id: ev.request_id, domains: ev.domains || [], state: 'pending',
+            busy: false, decision: '', statusText: '', error: ''
+          });
+          msg.thinkLines.push('🔐 等待网络授权：' + (ev.domains || []).join('、'));
+          this.$nextTick(this.scrollBottom);
+        } else if (ev.type === 'tool_call') {
           msg.thinkLines.push('🔧 调用工具 ' + ev.name + '(' + JSON.stringify(ev.args || {}) + ')');
         } else if (ev.type === 'tool_result') {
           msg.thinkLines.push('✓ ' + (ev.name || '工具') + ' 返回：' + (ev.result || ''));
@@ -435,6 +453,34 @@
           msg.error = true;
           this.finishMsg(msg);
         }
+      },
+      // ---------- 人在回路：网络域名授权（仅本次 / 永久 / 拒绝） ----------
+      answerApproval: function (a, decision) {
+        if (!a || a.state !== 'pending' || a.busy) return;
+        var self = this;
+        a.busy = true;
+        a.error = '';
+        fetch('/api/network/approvals/' + encodeURIComponent(a.id), {
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ decision: decision })
+        }).then(function (r) {
+          return r.json().catch(function () { return {}; }).then(function (d) {
+            return { ok: r.ok, d: d };
+          });
+        }).then(function (res) {
+          a.busy = false;
+          if (!res.ok) {
+            a.error = (res.d.error && res.d.error.message) || '授权处理失败';
+            return;
+          }
+          a.state = 'done';
+          a.decision = decision;
+          a.statusText = decision === 'once' ? '已允许（仅本次）'
+            : decision === 'permanent' ? '已永久允许这些域名' : '已拒绝';
+        }).catch(function () {
+          a.busy = false;
+          a.error = '网络出错了，请再试一次';
+        });
       },
       // ---------- 文件浏览器（两栏） ----------
       toggleFiles: function () {
@@ -472,6 +518,7 @@
       selectFile: function (node) {
         this.selected = node;
         this.preview = null;
+        this.permMsg = '';
         var name = node.name;
         if (IMG_EXT.test(name)) {
           this.previewState = 'ready';
@@ -497,6 +544,49 @@
         }).catch(function () {
           if (self.selected && self.selected.path === node.path) self.previewState = 'error';
         });
+      },
+      // ---------- 文件权限：设为公开后可用 /pub/<租户>/<路径> 免登录访问 ----------
+      togglePublic: function () {
+        var node = this.selected;
+        if (!node || this.permBusy) return;
+        var self = this;
+        this.permBusy = true;
+        this.permMsg = '';
+        fetch('/api/files/permission', {
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ path: node.path, public: !node.public })
+        }).then(function (r) {
+          return r.json().catch(function () { return {}; }).then(function (d) {
+            return { ok: r.ok, d: d };
+          });
+        }).then(function (res) {
+          self.permBusy = false;
+          if (!res.ok) {
+            self.permMsg = (res.d.error && res.d.error.message) || '设置失败，请稍后再试';
+            return;
+          }
+          node.public = !!res.d.public;
+          node.public_url = res.d.public_url || '';
+          self.permMsg = node.public
+            ? '已设为公开：未登录也能用公开链接访问'
+            : '已设为私有：只有登录后能访问';
+        }).catch(function () {
+          self.permBusy = false;
+          self.permMsg = '网络出错了，请再试一次';
+        });
+      },
+      copyPublicLink: function (node) {
+        var url = node && node.public_url;
+        if (!url) return;
+        var full = window.location.origin + url;
+        var self = this;
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+          navigator.clipboard.writeText(full).then(function () {
+            self.permMsg = '公开链接已复制';
+          }).catch(function () { self.permMsg = full; });
+        } else {
+          self.permMsg = full;
+        }
       }
     }
   });

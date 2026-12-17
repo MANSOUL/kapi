@@ -10,6 +10,7 @@ add_conditional_edges 上；轮数上限和递归上限在 loop/config.py
 钩子（beforeLLM / afterLLM / beforeToolCall / afterToolCall）
 从 loop/hooks.py 传进来，默认空实现。
 """
+from contextvars import copy_context
 from datetime import datetime, timezone
 from typing import Annotated, TypedDict
 
@@ -338,12 +339,16 @@ def build_graph(tenant: str, loop_config: AgentLoopConfig | None = None,
             else:
                 pending.append(i)
         # 2. 未被拦截的并行执行。
+        # 每个工具线程继承当前上下文（copy_context），联网 exec 在工具
+        # 线程里能拿到本请求的 ApprovalContext 发授权询问/等用户决定。
         if pending:
             from concurrent.futures import ThreadPoolExecutor
             with ThreadPoolExecutor(
                     max_workers=max(1, len(pending))) as pool:
-                futures = {pool.submit(_run_one, tool_calls[i]): i
-                           for i in pending}
+                futures = {
+                    pool.submit(copy_context().run, _run_one,
+                                tool_calls[i]): i
+                    for i in pending}
                 for fut, i in futures.items():
                     results[i] = fut.result()
         # 3. 按原顺序 fire afterToolCall，按原始调用顺序拼 ToolMessage。
