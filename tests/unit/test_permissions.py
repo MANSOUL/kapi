@@ -90,7 +90,7 @@ class TestDefaultDeny(unittest.TestCase):
                 self.assertIn("未知工具", reason)
 
     def test_read_tools_still_allowed(self):
-        for tool in ("read", "fetch", "exec"):
+        for tool in ("read", "fetch", "firecrawl", "exec"):
             with self.subTest(tool=tool):
                 decision, _ = check_permission(tool, "demo", {})
                 self.assertEqual(decision, "allow")

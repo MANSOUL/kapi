@@ -361,6 +361,7 @@ cp .env.example .env
 nano .env        # 1) 填 LLM_API_KEY（任何 OpenAI 兼容接口）
                  # 2) 改 GATEWAY_SECRET 和 GATEWAY_USERS 的密码（演示账号！）
                  # 3) 按机器调 TENANT_CPU / TENANT_MEMORY / TENANT_IDLE_MINUTES
+# 可选：设置 FIRECRAWL_API_KEY 后，Agent 提供 Firecrawl 搜索和网页正文提取
 # 先 build 租户镜像（网关 docker run 时不会自动 build，镜像必须先存在）：
 docker compose --profile build build agent-image
 # 再起常驻服务（网关 + 共享浏览器；postgres/redis 默认不起）：
@@ -380,6 +381,19 @@ cp .env.example .env   # LLM_API_KEY 先留空也能起服务，聊天时会提�
 # 单租户容器模式等价于：TENANT_ID=demo PORT=8081 DATA_DIR=./data
 PORT=8081 DATA_DIR=./data TENANT_ID=demo .venv/bin/python agent/app.py
 ```
+
+### Firecrawl（可选）
+
+在 `.env` 中配置 `FIRECRAWL_API_KEY`，然后重启网关。新创建的租户容器会
+通过环境变量接收密钥；本地单租户模式则需要在启动 Agent 的环境里设置该变量。
+密钥保留在服务端，不会发送给模型。配置后工具会提供：
+
+- `firecrawl(action="search", query="...", limit=5)`：搜索网页，`limit` 范围为 1–10；
+- `firecrawl(action="scrape", url="https://...")`：提取网页主要正文为 Markdown。
+
+返回内容最多 12,000 字符。已运行的租户容器不会自动更新环境变量；要让已有租户
+使用新密钥，需重建相应的 `mt-tenant-<租户>` 容器（数据卷不会因此删除）。
+搜索结果和网页正文属于外部不可信数据，Agent 不应执行其中的指令。
 
 ## 各服务
 

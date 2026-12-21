@@ -24,6 +24,7 @@ try:
     from .definitions import (
         browser as browser_defs,
         file as file_defs,
+        firecrawl as firecrawl_defs,
         sandbox as sandbox_defs,
     )
 except ImportError:  # 以脚本方式跑时项目根目录在 path 上
@@ -34,12 +35,13 @@ except ImportError:  # 以脚本方式跑时项目根目录在 path 上
     from tools.definitions import (
         browser as browser_defs,
         file as file_defs,
+        firecrawl as firecrawl_defs,
         sandbox as sandbox_defs,
     )
 
 # 发现顺序：决定 make_tools 返回列表的顺序（测试只按名字取，不认顺序，
 # 但保持固定顺序方便排障）。
-_DEFINITION_MODULES = (file_defs, sandbox_defs, browser_defs)
+_DEFINITION_MODULES = (file_defs, sandbox_defs, browser_defs, firecrawl_defs)
 
 
 def _build_langchain_tool(tenant: str, spec: dict):

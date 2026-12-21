@@ -29,11 +29,12 @@ ASK = "ask"
 DENY = "deny"
 
 # 默认策略：没写进来的工具名一律 deny（未知工具拒绝）。
-# P7 原语（5 个）：read/fetch/exec 直接 allow；write/edit 的基础值是
+# read/fetch/exec/firecrawl 直接 allow；write/edit 的基础值是
 # ask，但 check_permission 按路径定——在工作区内 allow，之外 ask。
 DEFAULT_POLICIES = {
     "read": ALLOW,
     "fetch": ALLOW,
+    "firecrawl": ALLOW,
     "exec": ALLOW,
     "write": ASK,
     "edit": ASK,
